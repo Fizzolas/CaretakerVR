@@ -1,0 +1,50 @@
+# CaretakerVR v0.4.0 -- Tuned Baseline Profile for The Last Caretaker (UE 5.8.2, D3D12)
+# Merged from community baseline (UI_Distance=10, UI_Size=8.961, UI_FollowView=true,
+# UI_InvertAlpha=0.01, VR_DPadShiftingMethod=4, Native Stereo, Synced Sequential)
+# plus CaretakerVR 6DoF decoupling, zero-UEVR-GUI startup, and anti-stutter defaults.
+
+# --- Suppress UEVR ImGui overlay at launch (user can still press Insert or L3+R3) ---
+FrameworkConfig_RememberMenuState=true
+FrameworkConfig_MenuOpen=false
+FrameworkConfig_AlwaysShowCursor=false
+FrameworkConfig_AdvancedMode=false
+FrameworkConfig_EnableL3R3Toggle=true
+Frontend_RequestedRuntime=openxr_loader.dll
+
+# --- Keep game's own Slate HUD visible & community-positioned in VR ---
+VR_EnableGUI=true
+UI_Distance=10.000000
+UI_Size=8.961000
+UI_FollowView=true
+UI_InvertAlpha=0.010000
+UI_OverlayType=0
+UI_Cylinder_Angle=90.000000
+UI_Framework_FollowView=false
+UI_Framework_MouseEmulation=true
+
+# --- Native 6DoF Stereo, Decoupled Camera & Anti-Stutter ---
+VR_2DScreenMode=false
+VR_RenderingMethod=0
+VR_SynchronizationMode=2
+VR_SyncedSequentialMethod=1
+VR_DesktopRecordingFix_V2=false
+VR_AimMethod=0
+VR_AimModifyPlayerControlRotation=false
+VR_AimUsePawnControlRotation=false
+VR_DecoupledPitch=true
+VR_DecoupledPitchUIAdjust=true
+VR_MovementOrientation=1
+VR_RoomscaleMovement=true
+VR_RoomscaleMovementSweep=true
+VR_WorldScale=1.000000
+VR_DPadShifting=true
+VR_DPadShiftingMethod=4
+VR_DisableHDRCompositing=true
+VR_DisableHZBOcclusion=true
+VR_DisableInstanceCulling=true
+VR_UncapFramerate=true
+VR_GhostingFix=false
+VR_ExtremeCompatibilityMode=false
+VR_RecreateTexturesOnReset=true
+VR_ControllersAllowed=true
+UObjectHook_EnabledAtStartup=false

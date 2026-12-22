@@ -1,0 +1,45 @@
+# Build directories
+build/
+build-p*/
+build-tests/
+out/
+.vs/
+
+# Release packages & downloaded third-party tools
+dist/
+tools/FModel/
+
+# Compiled binaries & build intermediates
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.obj
+*.ilk
+*.tlog
+*.idb
+*.lastbuildstate
+
+# Python caches
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Editor, backup & temporary files
+*.user
+*.suo
+*.log
+*.bak
+*.pre-caretaker.bak
+*.tmp
+
+# Local AI plans, design passes, phase reports & machine discovery dumps
+docs/
+reports/
+tests/CMakeLists-p*.txt
+*PLAN*.md
+HANDOFF*.md
+NOTES*.md
+*.local.*

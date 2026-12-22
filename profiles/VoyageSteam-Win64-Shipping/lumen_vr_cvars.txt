@@ -1,0 +1,28 @@
+# CaretakerVR -- Dual-Eye Lumen VR Optimization Reference (UE 5.8.2)
+# Preset: balanced (auto-applied dynamically by CaretakerVR Core ONLY in VR/VirtualVR;
+# stock flatscreen values are snapshotted before VR and restored automatically on pull-to-flat).
+#
+# 1. Dual-eye stereo cache sharing & shrunk per-eye Screen Probe Gather grid (4x fewer probes/eye)
+r.Lumen.StereoOptimizations 1
+r.Lumen.ScreenProbeGather.DownsampleFactor 32
+r.Lumen.ScreenProbeGather.IntegrateDownsampleFactor 2
+r.Lumen.ScreenProbeGather.TracingOctahedronResolution 8
+
+# 2. Shrunk world Radiance Cache probe grid & probe resolution (48->32 grid, 32->16 res)
+r.Lumen.ScreenProbeGather.RadianceCache.GridResolution 32
+r.Lumen.ScreenProbeGather.RadianceCache.ProbeResolution 16
+r.Lumen.ScreenProbeGather.RadianceCache.NumProbesToTraceBudget 150
+r.Lumen.ScreenProbeGather.MaxRoughnessToEvaluateRoughSpecular 0.800
+
+# 3. Re-use GI rays & Radiance Cache for reflections (avoid duplicate reflection tracing)
+r.Lumen.Reflections.MaxRoughnessToTraceClamp 0.200
+r.Lumen.Reflections.MaxRoughnessToTrace 0.200
+r.Lumen.Reflections.RadianceCache 1
+r.Lumen.Reflections.RadianceCache.MinRoughness 0.050
+r.Lumen.Reflections.RadianceCache.MaxRoughness 0.250
+r.Lumen.Reflections.DownsampleFactor 2
+r.Lumen.Reflections.DownsampleCheckerboard 1
+
+# 4. Share opaque Radiance Cache with translucency volume
+r.Lumen.TranslucencyVolume.ShareRadianceCacheWithOpaque 1
+r.Lumen.TranslucencyVolume.GridPixelSize 64
