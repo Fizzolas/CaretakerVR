@@ -14,6 +14,9 @@ void VrActionBridge::apply_xinput(uint32_t* retval, uint32_t user_index, XINPUT_
     const uint32_t f = flags_.load(std::memory_order_acquire);
     if ((f & kActiveVrGameplay) == 0) return;
 
+    // Context-aware passthrough: menus, radials, dialogs, and vehicles receive 100% native input.
+    if ((f & kPassThroughAll) != 0) return;
+
     XINPUT_GAMEPAD& gp = state->Gamepad;
 
     if ((f & kLockRightStickPitch) != 0) {
@@ -29,6 +32,22 @@ void VrActionBridge::apply_xinput(uint32_t* retval, uint32_t user_index, XINPUT_
 
     if ((f & kSuppressRawX) != 0) {
         gp.wButtons &= static_cast<WORD>(~XINPUT_GAMEPAD_X);
+    }
+    if ((f & kSuppressRawARight) != 0) {
+        gp.wButtons &= static_cast<WORD>(~XINPUT_GAMEPAD_A);
+    }
+    if ((f & kSuppressRawBRight) != 0) {
+        gp.wButtons &= static_cast<WORD>(~XINPUT_GAMEPAD_B);
+    }
+    if ((f & kSuppressRightStickX) != 0) {
+        gp.sThumbRX = 0;
+    }
+    if ((f & kSuppressStickClicks) != 0) {
+        constexpr WORD kBothThumbs = XINPUT_GAMEPAD_LEFT_THUMB | XINPUT_GAMEPAD_RIGHT_THUMB;
+        // Preserve L3+R3 pressed together so the emergency UEVR menu combo always works.
+        if ((gp.wButtons & kBothThumbs) != kBothThumbs) {
+            gp.wButtons &= static_cast<WORD>(~kBothThumbs);
+        }
     }
 
     if ((f & kSynthInteract) != 0) {

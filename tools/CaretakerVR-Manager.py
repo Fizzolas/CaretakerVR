@@ -1,4 +1,4 @@
-"""CaretakerVR Studio v0.4.0 -- consolidated zero-GUI VR runtime & Virtual Design Studio."""
+"""CaretakerVR Studio v0.5.0 -- consolidated zero-GUI VR runtime & Virtual Design Studio."""
 import ctypes
 import json
 import os
@@ -27,6 +27,11 @@ PRESETS = [
     ("Chest Socket", "chest_socket"),
     ("Shoulder Stow", "shoulder_stow"),
     ("Wave Demo (Both Arms)", "wave_demo"),
+    ("Hip Right (Holster 2)", "hip_right"),
+    ("Hip Left (Holster 3 / Reload)", "hip_left"),
+    ("Chest Left (Gear / Tape)", "chest_left"),
+    ("Temple Right (Zoom / Scan)", "temple_right"),
+    ("Wrist Left (Radial / Tools)", "wrist_left"),
 ]
 
 
@@ -98,8 +103,8 @@ def http_post(path: str, body: str = "", timeout: float = 1.5):
 class CaretakerManager(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("CaretakerVR Studio v0.4.0 -- Consolidated VR Runtime")
-        self.geometry("980x700")
+        self.title("CaretakerVR Studio v0.5.0 -- Consolidated VR Runtime")
+        self.geometry("1020x740")
         self.configure(bg="#11151c")
 
         self._polling = True
@@ -123,7 +128,11 @@ class CaretakerManager(tk.Tk):
             "l_trigger": tk.BooleanVar(value=False),
             "r_trigger": tk.BooleanVar(value=False),
             "l_a": tk.BooleanVar(value=False),
+            "r_a": tk.BooleanVar(value=False),
             "l_b": tk.BooleanVar(value=False),
+            "r_b": tk.BooleanVar(value=False),
+            "l_stick_click": tk.BooleanVar(value=False),
+            "r_stick_click": tk.BooleanVar(value=False),
         }
 
         self._build_style()
@@ -156,7 +165,7 @@ class CaretakerManager(tk.Tk):
     def _build_ui(self):
         top = ttk.Frame(self, padding=(14, 10))
         top.pack(fill="x")
-        ttk.Label(top, text="CaretakerVR Studio v0.4.0", style="Header.TLabel").pack(side="left")
+        ttk.Label(top, text="CaretakerVR Studio v0.5.0", style="Header.TLabel").pack(side="left")
 
         self.badge_var = tk.StringVar(value="WAITING FOR GAME")
         self.badge_lbl = tk.Label(
@@ -226,6 +235,9 @@ class CaretakerManager(tk.Tk):
             ("Equipped / Mount", "equip_mount"),
             ("No-HMD Failsafe", "failsafe"),
             ("XInput Flags Mask", "xinput"),
+            ("Input Context / Shift", "input_context"),
+            ("Body Zones (L / R)", "body_zones"),
+            ("Last VR Command", "last_command"),
             ("Core Version", "version"),
             ("Dual-Eye Lumen VR", "lumen_vr"),
         ]
@@ -282,13 +294,15 @@ class CaretakerManager(tk.Tk):
         bf = ttk.Frame(card, style="Card.TFrame")
         bf.grid(row=6, column=0, columnspan=3, sticky="w", pady=(0, 10))
         btn_labels = [
-            ("L Grip", "l_grip"), ("R Grip", "r_grip"),
+            ("L Grip (Shift/Slot)", "l_grip"), ("R Grip (Grab/Slot)", "r_grip"),
             ("L Trigger", "l_trigger"), ("R Trigger", "r_trigger"),
-            ("Left X (Cable)", "l_a"), ("Left Y (Menu/IK)", "l_b"),
+            ("Left X (Interact2)", "l_a"), ("Right A (Jump/Inspect)", "r_a"),
+            ("Left Y (Menu/Build)", "l_b"), ("Right B (Crouch/Drop)", "r_b"),
+            ("L3 (Sprint/Kick)", "l_stick_click"), ("R3 (CamReset/Bar)", "r_stick_click"),
         ]
         for i, (lbl, key) in enumerate(btn_labels):
             ttk.Checkbutton(bf, text=lbl, variable=self.v_btns[key], command=self._push_virtual_hmd).grid(
-                row=i // 3, column=i % 3, sticky="w", padx=(0, 18), pady=3
+                row=i // 2, column=i % 2, sticky="w", padx=(0, 18), pady=3
             )
 
         ttk.Label(
@@ -311,6 +325,11 @@ class CaretakerManager(tk.Tk):
             "reach_m": tk.DoubleVar(value=2.0),
             "show_hand_ray": tk.BooleanVar(value=True),
             "remap_actions": tk.BooleanVar(value=True),
+            "left_handed": tk.BooleanVar(value=False),
+            "diegetic_slots": tk.BooleanVar(value=True),
+            "shift_chords": tk.BooleanVar(value=True),
+            "physical_gestures": tk.BooleanVar(value=True),
+            "physical_ads": tk.BooleanVar(value=True),
             "decouple_hand_from_camera": tk.BooleanVar(value=True),
             "lock_right_stick_pitch": tk.BooleanVar(value=True),
             "lumen_preset": tk.StringVar(value="balanced"),
@@ -343,6 +362,14 @@ class CaretakerManager(tk.Tk):
         ttk.Checkbutton(card, text="Show Hand Aim Ray (WidgetInteraction)", variable=self.t_vars["show_hand_ray"]).grid(row=row, column=0, columnspan=2, sticky="w", pady=3)
         row += 1
         ttk.Checkbutton(card, text="Remap VR Buttons -> Native Actions", variable=self.t_vars["remap_actions"]).grid(row=row, column=0, columnspan=2, sticky="w", pady=3)
+        row += 1
+        ttk.Checkbutton(card, text="Left-Handed Mode (Mirror Body Slots & Shift)", variable=self.t_vars["left_handed"]).grid(row=row, column=0, sticky="w", pady=2)
+        ttk.Checkbutton(card, text="Diegetic Body Slots (8 Zones)", variable=self.t_vars["diegetic_slots"]).grid(row=row, column=1, sticky="w", pady=2)
+        row += 1
+        ttk.Checkbutton(card, text="Shift Chords (Off-Hand Grip Layer)", variable=self.t_vars["shift_chords"]).grid(row=row, column=0, sticky="w", pady=2)
+        ttk.Checkbutton(card, text="Physical Gestures (Swing/Throw)", variable=self.t_vars["physical_gestures"]).grid(row=row, column=1, sticky="w", pady=2)
+        row += 1
+        ttk.Checkbutton(card, text="Physical Raise-to-Eye ADS", variable=self.t_vars["physical_ads"]).grid(row=row, column=0, columnspan=2, sticky="w", pady=2)
         row += 1
         ttk.Checkbutton(card, text="Decouple Camera From Right Hand", variable=self.t_vars["decouple_hand_from_camera"]).grid(row=row, column=0, columnspan=2, sticky="w", pady=3)
         row += 1
@@ -522,6 +549,11 @@ class CaretakerManager(tk.Tk):
             f"reach_m={self.t_vars['reach_m'].get():.2f}",
             f"show_hand_ray={'true' if self.t_vars['show_hand_ray'].get() else 'false'}",
             f"remap_actions={'true' if self.t_vars['remap_actions'].get() else 'false'}",
+            f"left_handed={'true' if self.t_vars['left_handed'].get() else 'false'}",
+            f"diegetic_slots={'true' if self.t_vars['diegetic_slots'].get() else 'false'}",
+            f"shift_chords={'true' if self.t_vars['shift_chords'].get() else 'false'}",
+            f"physical_gestures={'true' if self.t_vars['physical_gestures'].get() else 'false'}",
+            f"physical_ads={'true' if self.t_vars['physical_ads'].get() else 'false'}",
             f"decouple_hand_from_camera={'true' if self.t_vars['decouple_hand_from_camera'].get() else 'false'}",
             f"lock_right_stick_pitch={'true' if self.t_vars['lock_right_stick_pitch'].get() else 'false'}",
             f"lumen_preset={self.t_vars['lumen_preset'].get()}",
@@ -591,6 +623,13 @@ class CaretakerManager(tk.Tk):
             self.dash_vars["equip_mount"].set(f"{eq} / {mnt}")
             self.dash_vars["failsafe"].set("ACTIVE (2D protect)" if data.get("no_hmd_failsafe") else "off")
             self.dash_vars["xinput"].set(f"0x{int(data.get('xinput_flags', 0)):02X}")
+            ictx = data.get("input_context", "gameplay")
+            sh = "SHIFT" if data.get("shift_active") else "base"
+            self.dash_vars["input_context"].set(f"{ictx} ({sh})")
+            self.dash_vars["body_zones"].set(
+                f"L={data.get('body_zone_l', 'none')} / R={data.get('body_zone_r', 'none')}"
+            )
+            self.dash_vars["last_command"].set(data.get("last_command", "none"))
             self.dash_vars["version"].set(data.get("version", "?"))
             lv_act = "ACTIVE" if data.get("lumen_vr_active") else "stock"
             self.dash_vars["lumen_vr"].set(
@@ -607,6 +646,11 @@ class CaretakerManager(tk.Tk):
                 self.t_vars["reach_m"].set(float(t.get("reach_m", 2.0)))
                 self.t_vars["show_hand_ray"].set(bool(t.get("show_hand_ray", True)))
                 self.t_vars["remap_actions"].set(bool(t.get("remap_actions", True)))
+                self.t_vars["left_handed"].set(bool(t.get("left_handed", False)))
+                self.t_vars["diegetic_slots"].set(bool(t.get("diegetic_slots", True)))
+                self.t_vars["shift_chords"].set(bool(t.get("shift_chords", True)))
+                self.t_vars["physical_gestures"].set(bool(t.get("physical_gestures", True)))
+                self.t_vars["physical_ads"].set(bool(t.get("physical_ads", True)))
                 self.t_vars["decouple_hand_from_camera"].set(bool(t.get("decouple_hand_from_camera", True)))
                 self.t_vars["lock_right_stick_pitch"].set(bool(t.get("lock_right_stick_pitch", True)))
                 self.t_vars["lumen_preset"].set(t.get("lumen_preset", "balanced"))

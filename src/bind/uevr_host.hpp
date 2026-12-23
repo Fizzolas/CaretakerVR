@@ -53,10 +53,13 @@ struct VrCameraConfig {
 };
 
 struct VrButtons {
-    bool grip[2]{};     // 0 = Left, 1 = Right
-    bool trigger[2]{};
-    bool a[2]{};        // Left = X on Quest Touch, Right = A
-    bool b[2]{};        // Left = Y on Quest Touch, Right = B
+    bool   grip[2]{};        // 0 = Left, 1 = Right
+    bool   trigger[2]{};
+    bool   a[2]{};           // Left = X on Quest Touch, Right = A
+    bool   b[2]{};           // Left = Y on Quest Touch, Right = B
+    bool   stick_click[2]{}; // 0 = L3, 1 = R3
+    double stick_x[2]{};
+    double stick_y[2]{};
 };
 
 class UevrHost final : public IHost {
@@ -111,6 +114,10 @@ public:
     ue::UObject* electric_socket() const { return ue::alive(electric_socket_) ? electric_socket_ : nullptr; }
     ue::UObject* input_controls() const { return ue::alive(input_controls_) ? input_controls_ : nullptr; }
     ue::UObject* weapon_holster() const { return ue::alive(weapon_holster_) ? weapon_holster_ : nullptr; }
+    ue::UObject* equipment_comp() const { return ue::alive(equipment_comp_) ? equipment_comp_ : nullptr; }
+    ue::UObject* action_bar() const { return ue::alive(action_bar_) ? action_bar_ : nullptr; }
+    ue::UObject* placement_comp() const { return ue::alive(placement_comp_) ? placement_comp_ : nullptr; }
+    ue::UObject* controller_input_controls() const { return ue::alive(controller_input_controls_) ? controller_input_controls_ : nullptr; }
     ue::UObject* melee_weapon_mesh() const { return ue::alive(melee_mesh_) ? melee_mesh_ : nullptr; }
     ue::UObject* active_equipped_actor() const;
     ue::UObject* last_hit_component(Side s) const;
@@ -122,8 +129,12 @@ public:
     bool         steer_grab_handle(const Vec3& pos, const Rot& rot);
     bool         try_switch_preferred_cable();
     bool         hand_near_body_socket(Side s, double radius_cm = 28.0) const;
+    bool         body_socket_world_pos(Vec3& out) const;
     bool         is_using_ladder() const;
     bool         in_vehicle() const;
+    bool         is_menu_or_radial_open() const;
+    bool         is_placement_active() const;
+    bool         is_equipped_ballistic() const;
     bool         can_stow_grabbed() const;
     bool         is_stowing() const;
     bool         try_stow_grabbed();
@@ -135,6 +146,7 @@ public:
     InteractiveHit find_interactive_on_hit(ue::UObject* actor, ue::UObject* comp, const Vec3& hit_point) const;
     bool           invoke_interactive_object(ue::UObject* interactive_comp, int32_t part_id, int32_t interact_index = 0);
     bool           invoke_input_action(std::wstring_view fn_name);
+    bool           simulate_input_action(ue::UObject* input_action, double x = 1.0, double y = 0.0, uint8_t value_type = 0);
     bool           is_widget_hovered() const;
     bool           has_pointer_hover() const;
     bool           begin_pointer_interact(int interact_index = 0);
@@ -142,6 +154,34 @@ public:
     bool           begin_player_interaction(ue::UObject* target_actor, ue::UObject* target_comp);
     void           end_player_interaction(ue::UObject* target_comp);
     bool           try_collect_actor(ue::UObject* target_actor);
+
+    // Full v0.5.0 native UE action dispatchers.
+    bool invoke_holster_slot(int slot);
+    bool invoke_holster_toggle_primary();
+    bool invoke_holster_cycle(bool next);
+    bool invoke_unholster();
+    bool invoke_action_bar_slot(int slot);
+    bool invoke_action_bar_cycle(bool next);
+    bool invoke_action_bar_activate_current();
+    bool invoke_interact_two(bool started, Side s);
+    bool invoke_reload();
+    bool invoke_switch_ammo_or_mode();
+    bool invoke_equipment_interact();
+    bool invoke_melee_kick(bool started);
+    bool invoke_inspect(bool started);
+    bool invoke_ads(bool started);
+    bool invoke_zoom_toggle();
+    bool invoke_drop();
+    bool invoke_throw_item();
+    bool invoke_camera_reset();
+    bool invoke_cassette(int op); // 0=play/pause, 1=next, 2=prev, 3=mute
+    bool invoke_controller_menu(std::wstring_view prop_name);
+    bool invoke_grab_rotate(double h, double v);
+    bool invoke_grab_slack(bool inc);
+    bool invoke_grab_placement_toggle();
+    bool invoke_grab_cable_extender();
+    bool steer_placement_aim(Side s);
+    bool invoke_placement_action(int op); // 0=confirm,1=cancel,2=rot+,3=rot-,4=snap,5=next,6=prev,7=radial,8=undo,9=remove,10=stability,11=room
 
     // Diagnostics for Doctor
     diag::Status grab_status() const;
@@ -208,6 +248,7 @@ private:
     mutable UEVR_ActionHandle h_b_left_{nullptr};
     mutable UEVR_ActionHandle h_a_right_{nullptr};
     mutable UEVR_ActionHandle h_b_right_{nullptr};
+    mutable UEVR_ActionHandle h_stick_click_{nullptr};
 
     ue::UObject* pc_{nullptr};
     ue::UObject* pawn_{nullptr};
@@ -217,6 +258,10 @@ private:
     ue::UObject* electric_socket_{nullptr};
     ue::UObject* input_controls_{nullptr};
     ue::UObject* weapon_holster_{nullptr};
+    ue::UObject* equipment_comp_{nullptr};
+    ue::UObject* action_bar_{nullptr};
+    ue::UObject* placement_comp_{nullptr};
+    ue::UObject* controller_input_controls_{nullptr};
     ue::UObject* melee_mesh_{nullptr};
     uint64_t generation_{0};
 

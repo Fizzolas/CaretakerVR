@@ -21,6 +21,7 @@ using namespace cvr::interaction;
 namespace {
 bool down(int vk) { return (::GetAsyncKeyState(vk) & 0x8000) != 0; }
 const char* side_name(Side s) { return s == Side::Left ? "left" : "right"; }
+int side_idx(Side s) { return s == Side::Left ? 0 : 1; }
 } // namespace
 
 void InteractionModule::apply_model_params() {
@@ -86,10 +87,16 @@ void InteractionModule::reset() {
     ptr_have_debug_ = false;
     menu_pulse_ticks_ = 0;
     model_.reset();
+    body_tracker_.reset();
+    router_.reset();
     apply_model_params();
     generation_ = 0;
     last_focus_[0] = last_focus_[1] = 0;
     focus_summary_[0] = focus_summary_[1] = "none";
+    last_context_ = rig::InputContext::Gameplay;
+    last_shift_active_ = false;
+    last_zones_[0] = last_zones_[1] = rig::BodyZone::None;
+    last_command_ = "none";
     if (bridge_ != nullptr) bridge_->set_flags(0);
 }
 
@@ -152,17 +159,26 @@ void InteractionModule::update_pointer_redirect(const bool trig_held[2]) {
     aim_widget_pointer(chosen);
 }
 
-void InteractionModule::update_bridge(bool vr_active, bool suppress_raw_x) {
+void InteractionModule::update_bridge(bool vr_active, const rig::BridgeIntent& intent) {
     if (bridge_ == nullptr) return;
     uint32_t mask = 0;
     if (vr_active) {
         mask |= VrActionBridge::kActiveVrGameplay;
+        if (intent.passthrough_all) {
+            mask |= VrActionBridge::kPassThroughAll;
+            bridge_->set_flags(mask);
+            return;
+        }
         if (host_.vr_camera_cfg().lock_right_stick_pitch) {
             mask |= VrActionBridge::kLockRightStickPitch;
         }
         if (cfg_.remap_actions) {
             mask |= VrActionBridge::kRemapEnabled;
-            if (suppress_raw_x) mask |= VrActionBridge::kSuppressRawX;
+            if (intent.suppress_raw_x)        mask |= VrActionBridge::kSuppressRawX;
+            if (intent.suppress_raw_a_right)  mask |= VrActionBridge::kSuppressRawARight;
+            if (intent.suppress_raw_b_right)  mask |= VrActionBridge::kSuppressRawBRight;
+            if (intent.suppress_right_stick_x) mask |= VrActionBridge::kSuppressRightStickX;
+            if (intent.suppress_stick_clicks) mask |= VrActionBridge::kSuppressStickClicks;
 
             for (int i = 0; i < 2; ++i) {
                 switch (trig_act_[i]) {
@@ -189,6 +205,106 @@ void InteractionModule::update_bridge(bool vr_active, bool suppress_raw_x) {
     bridge_->set_flags(mask);
 }
 
+void InteractionModule::handle_trigger_press(int i, bool is_holding) {
+    const Side s = (i == 0) ? Side::Left : Side::Right;
+
+    if (is_holding) {
+        if (model_.state() == State::ReadyToConnect) {
+            VerbArgs args;
+            args.hand = s;
+            args.target_actor = model_.ready_socket();
+            host_.verb_invoke(Verb::Interact, args);
+            host_.haptic(s, 0.45, 0.08);
+        } else if (host_.verb_available(Verb::Throw)) {
+            VerbArgs args;
+            args.hand = s;
+            if (host_.verb_invoke(Verb::Throw, args)) {
+                host_.haptic(s, 0.40, 0.08);
+            }
+        }
+        return;
+    }
+
+    const FocusInfo& f = model_.focus(s);
+    ue::UObject* hit_comp = host_.last_hit_component(s);
+    auto* hit_actor = reinterpret_cast<ue::UObject*>(static_cast<uintptr_t>(f.actor));
+
+    // 1. Socket connect / disconnect.
+    if (f.active && f.in_reach) {
+        if (ue::UObject* sock = host_.find_socket_on_hit(hit_actor, hit_comp, f.point)) {
+            if (host_.invoke_socket_action(sock)) {
+                trig_act_[i] = TriggerAction::Socket;
+                host_.haptic(s, 0.40, 0.08);
+                return;
+            }
+        }
+    }
+
+    // 2. 3D UI widget click (aimed by THIS hand).
+    aim_widget_pointer(s);
+    if (host_.is_widget_hovered()) {
+        host_.invoke_input_action(L"OnPrimaryActionPressed");
+        trig_act_[i] = TriggerAction::Widget;
+        host_.haptic(s, 0.30, 0.04);
+        cvr::log::info("[vr-in] %s trigger -> Widget click", i ? "R" : "L");
+        return;
+    }
+
+    // 3. Dropped pickup item.
+    if (f.active && f.in_reach && host_.try_collect_actor(hit_actor)) {
+        host_.haptic(s, 0.35, 0.06);
+        return;
+    }
+
+    // 4. Direct InteractiveObjectComponent (doors, hatches, buttons, panels).
+    if (f.active && f.in_reach) {
+        const InteractiveHit ih = host_.find_interactive_on_hit(hit_actor, hit_comp, f.point);
+        if (ih.valid()) {
+            if (ih.hold_time_s <= 0.05) {
+                host_.invoke_interactive_object(ih.comp, ih.part_id, 0);
+                trig_act_[i] = TriggerAction::InteractiveDirect;
+                host_.haptic(s, 0.35, 0.06);
+            } else {
+                hold_io_comp_[i] = ih.comp;
+                hold_part_id_[i] = ih.part_id;
+                hold_elapsed_s_[i] = 0.0;
+                hold_required_s_[i] = ih.hold_time_s;
+                trig_act_[i] = TriggerAction::InteractiveHold;
+                host_.haptic(s, 0.18, 0.03);
+                cvr::log::info("[vr-in] %s trigger -> InteractiveHold (%.2fs) on %s",
+                               i ? "R" : "L", ih.hold_time_s, ue::short_name(ih.comp).c_str());
+            }
+            return;
+        }
+    }
+
+    // 5. InteractiveDetectorPointerComponent hover fallback.
+    if (f.active && f.in_reach && host_.has_pointer_hover() && host_.begin_pointer_interact(0)) {
+        trig_act_[i] = TriggerAction::PointerInteract;
+        host_.haptic(s, 0.30, 0.05);
+        return;
+    }
+
+    // 6. Direct PlayerController + VoyageCharacterInputControlsComponent interact fallback.
+    if (f.active && f.in_reach) {
+        host_.begin_player_interaction(hit_actor, hit_comp);
+        host_.invoke_input_action(L"OnInteractOneStarted");
+        held_target_comp_[i] = hit_comp;
+        trig_act_[i] = TriggerAction::DirectInteract;
+        host_.haptic(s, 0.30, 0.05);
+        return;
+    }
+
+    // 7. Empty air / equipped tool or weapon.
+    if (i == 1) {
+        host_.invoke_input_action(L"OnPrimaryActionPressed");
+        trig_act_[1] = TriggerAction::Primary;
+    } else {
+        host_.invoke_input_action(L"OnSecondaryActionPressed");
+        trig_act_[0] = TriggerAction::Secondary;
+    }
+}
+
 void InteractionModule::tick(float dt) {
     const PoseSource src = host_.source();
     // STRICT FLATSCREEN DORMANCY: touch nothing when no headset is active and sim is off.
@@ -196,8 +312,13 @@ void InteractionModule::tick(float dt) {
         if (trig_act_[0] != TriggerAction::None) release_trigger_action(0);
         if (trig_act_[1] != TriggerAction::None) release_trigger_action(1);
         if (ptr_moved_) restore_pointer();
-        update_bridge(false, false);
+        body_tracker_.reset();
+        router_.reset();
+        update_bridge(false, {});
         focus_summary_[0] = focus_summary_[1] = "none";
+        last_context_ = rig::InputContext::Gameplay;
+        last_shift_active_ = false;
+        last_zones_[0] = last_zones_[1] = rig::BodyZone::None;
         return;
     }
 
@@ -211,9 +332,15 @@ void InteractionModule::tick(float dt) {
         ptr_have_debug_ = false;
         generation_ = host_.pawn_generation();
         model_.reset();
+        body_tracker_.reset();
+        router_.reset();
         apply_model_params();
         last_focus_[0] = last_focus_[1] = 0;
         focus_summary_[0] = focus_summary_[1] = "none";
+        last_context_ = rig::InputContext::Gameplay;
+        last_shift_active_ = false;
+        last_zones_[0] = last_zones_[1] = rig::BodyZone::None;
+        last_command_ = "none";
         cvr::log::info("[interact] model reset for new pawn; source=%s reach=%.1fm grab=%s interact=%s",
                        to_string(src), cfg_.reach_m,
                        host_.verb_available(Verb::Grab) ? "bound" : "off",
@@ -225,6 +352,9 @@ void InteractionModule::tick(float dt) {
     const double step_dt = dt > 0.0f ? (double)dt : 1.0 / 90.0;
 
     FrameInput in;
+    bool trig_held[2]{};
+    rig::BridgeIntent bridge_intent{};
+
     if (!vr_active) {
         // Opt-in sim mode hotkeys only (never reached on stock flatscreen).
         if (cable_key_.fire(focused && down(VK_F7))) {
@@ -241,103 +371,97 @@ void InteractionModule::tick(float dt) {
         in.hands[1].connect_pressed = connect_.fire(focused && down(VK_NUMPAD1));
         in.hands[0].grab_pressed    = grab_[0].fire(focused && down(VK_DIVIDE));
         in.hands[0].release_pressed = release_[0].fire(focused && down(VK_MULTIPLY));
-    }
-
-    bool trig_held[2]{};
-    bool trig_rise[2]{};
-    bool trig_fall[2]{};
-    bool suppress_raw_x = false;
-
-    if (vr_active) {
+    } else {
         const VrButtons vb = host_.vr_buttons();
-        suppress_raw_x = vb.a[0];
+        rig::ControllerSnapshot ctrl;
+        for (int i = 0; i < 2; ++i) {
+            ctrl.grip[i]        = vb.grip[i];
+            ctrl.trigger[i]     = vb.trigger[i];
+            ctrl.a[i]           = vb.a[i];
+            ctrl.b[i]           = vb.b[i];
+            ctrl.stick_click[i] = vb.stick_click[i];
+            ctrl.stick_x[i]     = vb.stick_x[i];
+            ctrl.stick_y[i]     = vb.stick_y[i];
+            trig_held[i]        = vb.trigger[i];
+        }
+
+        const bool is_holding = (model_.held_actor() != 0 || host_.is_game_grabbing());
+        const bool has_eq = (host_.active_equipped_actor() != nullptr);
+
+        rig::WorldInputState ws;
+        ws.menu_or_radial_open   = host_.is_menu_or_radial_open();
+        ws.in_vehicle            = host_.in_vehicle();
+        ws.placement_active      = host_.is_placement_active();
+        ws.is_grabbing           = is_holding;
+        ws.can_stow_grabbed      = host_.can_stow_grabbed();
+        ws.is_stowing            = host_.is_stowing();
+        ws.has_equipped_weapon   = has_eq;
+        ws.equipped_is_ballistic = host_.is_equipped_ballistic();
+        ws.ready_to_connect      = (model_.state() == State::ReadyToConnect);
         for (int i = 0; i < 2; ++i) {
             const Side s = (i == 0) ? Side::Left : Side::Right;
-            const bool g_prev = vr_grip_[i].prev;
-            const bool g_rise = vb.grip[i] && !g_prev;
-            const bool g_fall = !vb.grip[i] && g_prev;
-            vr_grip_[i].prev = vb.grip[i];
+            const FocusInfo& f = model_.focus(s);
+            ws.has_closer_prop[i] = f.active && f.in_reach && f.distance_m < 0.30;
+        }
 
-            const bool t_prev = vr_trigger_[i].prev;
-            trig_rise[i] = vb.trigger[i] && !t_prev;
-            trig_fall[i] = !vb.trigger[i] && t_prev;
-            vr_trigger_[i].prev = vb.trigger[i];
-            trig_held[i] = vb.trigger[i];
+        rig::BodySlotsConfig bcfg;
+        bcfg.left_handed = cfg_.left_handed;
+        rig::BodySlotSampleInput bin;
+        bin.hmd = host_.hmd();
+        bin.hands[0] = host_.hand(Side::Left);
+        bin.hands[1] = host_.hand(Side::Right);
+        bin.grip[0] = vb.grip[0];
+        bin.grip[1] = vb.grip[1];
+        bin.carrying = is_holding;
+        bin.has_equipped_weapon = has_eq;
+        bin.has_chest_socket_pos = host_.body_socket_world_pos(bin.chest_socket_world_pos);
+        bin.dt_s = step_dt;
 
-            const bool a_rise = vr_a_[i].fire(vb.a[i]);
-            const bool b_rise = vr_b_[i].fire(vb.b[i]);
-
-            if (cfg_.log_vr_buttons) {
-                if (g_rise) cvr::log::info("[vr-in] %s GRIP pressed", i ? "R" : "L");
-                if (g_fall) cvr::log::info("[vr-in] %s GRIP released", i ? "R" : "L");
-                if (trig_rise[i]) cvr::log::info("[vr-in] %s TRIGGER pressed", i ? "R" : "L");
-                if (a_rise) cvr::log::info("[vr-in] %s A/X pressed", i ? "R" : "L");
-                if (b_rise) cvr::log::info("[vr-in] %s B/Y pressed", i ? "R" : "L");
-            }
-
-            if (g_rise) {
-                // Physical chest cable pull when hand grabs near ElectricSocket and no closer prop is focused.
-                const FocusInfo& f = model_.focus(s);
-                const bool closer_prop = f.active && f.in_reach && f.distance_m < 0.30;
-                if (!closer_prop && host_.hand_near_body_socket(s, 28.0)) {
-                    host_.try_switch_preferred_cable();
-                    host_.invoke_socket_action(host_.electric_socket());
-                    host_.haptic(s, 0.45, 0.10);
-                    cvr::log::info("[vr-in] %s GRIP near chest ElectricSocket -> cable pull/switch", i ? "R" : "L");
-                } else if (!closer_prop && !host_.is_game_grabbing() &&
-                           rig::is_in_shoulder_stow_zone(host_.hmd(), host_.hand(s).pos) &&
-                           host_.try_unstow_to_hands()) {
-                    host_.haptic(s, 0.50, 0.08);
-                    cvr::log::info("[vr-in] %s GRIP over shoulder -> UnstowToHands()", i ? "R" : "L");
-                } else {
-                    in.hands[i].grab_pressed = true;
-                    last_grab_side_ = s;
-                }
-            }
-            if (g_fall) {
-                if (host_.is_game_grabbing() && host_.can_stow_grabbed() &&
-                    rig::is_in_shoulder_stow_zone(host_.hmd(), host_.hand(s).pos) &&
-                    host_.try_stow_grabbed()) {
-                    host_.haptic(s, 0.55, 0.10);
-                    cvr::log::info("[vr-in] %s GRIP released over shoulder -> StowGrabbed()", i ? "R" : "L");
-                } else {
-                    in.hands[i].release_pressed = true;
-                }
-            }
-            if (i == 0 && a_rise) {
-                host_.try_switch_preferred_cable();
-            }
-            if (i == 0 && b_rise) {
-                if (vb.grip[0] && arms_ != nullptr) {
-                    arms_->toggle_poseable_ik();
-                    host_.haptic(Side::Left, 0.5, 0.08);
-                    host_.haptic(Side::Right, 0.5, 0.08);
-                } else {
-                    menu_pulse_ticks_ = 4;
+        const rig::BodySlotFrame bframe = body_tracker_.update(bin, bcfg);
+        last_zones_[0] = bframe.zone[0];
+        last_zones_[1] = bframe.zone[1];
+        if (cfg_.diegetic_slots && !ws.menu_or_radial_open && !ws.in_vehicle) {
+            for (int i = 0; i < 2; ++i) {
+                if (bframe.zone_entered[i]) {
+                    host_.haptic(i == 0 ? Side::Left : Side::Right,
+                                 bframe.enter_haptic[i].amplitude,
+                                 bframe.enter_haptic[i].duration_s);
                 }
             }
         }
-    }
 
-    update_pointer_redirect(trig_held);
+        rig::InputRouterConfig rcfg;
+        rcfg.left_handed       = cfg_.left_handed;
+        rcfg.diegetic_slots    = cfg_.diegetic_slots;
+        rcfg.shift_chords      = cfg_.shift_chords;
+        rcfg.physical_gestures = cfg_.physical_gestures;
+        rcfg.physical_ads      = cfg_.physical_ads;
 
-    const uint64_t held = model_.held_actor();
-    if (held == 0) {
-        in.held_actor_present = true;
-    } else {
-        in.held_actor_present = host_.is_game_grabbing() ||
-                                ue::alive(reinterpret_cast<ue::UObject*>(static_cast<uintptr_t>(held)));
-    }
+        const rig::RouterOutput ro = router_.tick(ctrl, ws, bframe, step_dt, rcfg);
+        if (ro.context != last_context_) {
+            cvr::log::info("[vr-in] context: %s -> %s (passthrough=%d)",
+                           rig::to_string(last_context_), rig::to_string(ro.context),
+                           (int)ro.bridge.passthrough_all);
+            if (ro.context == rig::InputContext::MenuOrRadial ||
+                ro.context == rig::InputContext::VehicleOrMount) {
+                release_trigger_action(0);
+                release_trigger_action(1);
+            }
+            last_context_ = ro.context;
+        }
+        last_shift_active_ = ro.shift_active;
+        bridge_intent = ro.bridge;
+        if (ro.bridge.pulse_back_menu) {
+            menu_pulse_ticks_ = 4;
+        }
 
-    model_.tick(host_, in, step_dt);
+        if (ro.context == rig::InputContext::Placement && cfg_.hand_aim_placement) {
+            host_.steer_placement_aim(cfg_.left_handed ? Side::Left : Side::Right);
+        }
 
-    // Symmetric VR trigger press / hold / release -> native Voyage & PC actions.
-    if (vr_active) {
-        const bool is_holding = (model_.held_actor() != 0 || host_.is_game_grabbing());
+        // Advance active hold-to-interact prompt on InteractiveObjectComponent.
         for (int i = 0; i < 2; ++i) {
             const Side s = (i == 0) ? Side::Left : Side::Right;
-
-            // Advance active hold-to-interact prompt on InteractiveObjectComponent.
             if (trig_act_[i] == TriggerAction::InteractiveHold && trig_held[i]) {
                 hold_elapsed_s_[i] += step_dt;
                 if (hold_elapsed_s_[i] >= hold_required_s_[i]) {
@@ -353,111 +477,261 @@ void InteractionModule::tick(float dt) {
                     host_.haptic(s, 0.12 + 0.25 * pct, 0.02);
                 }
             }
+        }
 
-            if (trig_fall[i]) {
-                release_trigger_action(i);
+        // Dispatch every semantic command emitted by InputRouter.
+        for (const rig::InputCommand& cmd : ro.commands) {
+            const int ci = side_idx(cmd.side);
+            if (cmd.kind != rig::CommandKind::GrabRotateH &&
+                cmd.kind != rig::CommandKind::GrabRotateV) {
+                last_command_ = rig::to_string(cmd.kind);
+                if (cfg_.log_vr_buttons) {
+                    cvr::log::info("[vr-in] [%s] %s (%s, arg=%d)",
+                                   rig::to_string(ro.context), rig::to_string(cmd.kind),
+                                   side_name(cmd.side), cmd.arg);
+                }
             }
-            if (!trig_rise[i]) continue;
 
-            if (is_holding) {
-                if (model_.state() == State::ReadyToConnect) {
+            switch (cmd.kind) {
+                case rig::CommandKind::GrabPress:
+                    in.hands[ci].grab_pressed = true;
+                    last_grab_side_ = cmd.side;
+                    break;
+                case rig::CommandKind::GrabRelease:
+                    in.hands[ci].release_pressed = true;
+                    break;
+                case rig::CommandKind::StowGrabbed:
+                    if (host_.try_stow_grabbed()) host_.haptic(cmd.side, 0.55, 0.10);
+                    break;
+                case rig::CommandKind::UnstowToHands:
+                    if (host_.try_unstow_to_hands()) host_.haptic(cmd.side, 0.50, 0.08);
+                    break;
+                case rig::CommandKind::ThrowOrPoke:
+                    if (host_.verb_available(Verb::Throw)) {
+                        VerbArgs args; args.hand = cmd.side;
+                        if (host_.verb_invoke(Verb::Throw, args)) host_.haptic(cmd.side, 0.40, 0.08);
+                    }
+                    break;
+                case rig::CommandKind::ConnectReadySocket: {
                     VerbArgs args;
-                    args.hand = s;
+                    args.hand = cmd.side;
                     args.target_actor = model_.ready_socket();
                     host_.verb_invoke(Verb::Interact, args);
-                    host_.haptic(s, 0.45, 0.08);
-                } else if (host_.verb_available(Verb::Throw)) {
-                    VerbArgs args;
-                    args.hand = s;
-                    if (host_.verb_invoke(Verb::Throw, args)) {
-                        host_.haptic(s, 0.40, 0.08);
-                    }
+                    host_.haptic(cmd.side, 0.45, 0.08);
+                    break;
                 }
-                continue;
-            }
-
-            const FocusInfo& f = model_.focus(s);
-            ue::UObject* hit_comp = host_.last_hit_component(s);
-            auto* hit_actor = reinterpret_cast<ue::UObject*>(static_cast<uintptr_t>(f.actor));
-
-            // 1. Socket connect / disconnect.
-            if (f.active && f.in_reach) {
-                if (ue::UObject* sock = host_.find_socket_on_hit(hit_actor, hit_comp, f.point)) {
-                    if (host_.invoke_socket_action(sock)) {
-                        trig_act_[i] = TriggerAction::Socket;
-                        host_.haptic(s, 0.40, 0.08);
-                        continue;
+                case rig::CommandKind::GrabRotateH:
+                    host_.invoke_grab_rotate(cmd.value, 0.0);
+                    break;
+                case rig::CommandKind::GrabRotateV:
+                    host_.invoke_grab_rotate(0.0, cmd.value);
+                    break;
+                case rig::CommandKind::GrabSlackInc:
+                    host_.invoke_grab_slack(true);
+                    break;
+                case rig::CommandKind::GrabSlackDec:
+                    host_.invoke_grab_slack(false);
+                    break;
+                case rig::CommandKind::TogglePrecisionPlacement:
+                    host_.invoke_grab_placement_toggle();
+                    host_.haptic(cmd.side, 0.28, 0.04);
+                    break;
+                case rig::CommandKind::CreateCableExtender:
+                    host_.invoke_grab_cable_extender();
+                    host_.haptic(cmd.side, 0.35, 0.06);
+                    break;
+                case rig::CommandKind::TriggerPress:
+                    handle_trigger_press(ci, is_holding);
+                    break;
+                case rig::CommandKind::TriggerRelease:
+                    release_trigger_action(ci);
+                    break;
+                case rig::CommandKind::InteractTwoStart:
+                    host_.invoke_interact_two(true, cmd.side);
+                    host_.haptic(cmd.side, 0.30, 0.05);
+                    break;
+                case rig::CommandKind::InteractTwoComplete:
+                    host_.invoke_interact_two(false, cmd.side);
+                    break;
+                case rig::CommandKind::HolsterSlot:
+                    host_.invoke_holster_slot(cmd.arg);
+                    host_.haptic(cmd.side, 0.32, 0.05);
+                    break;
+                case rig::CommandKind::HolsterTogglePrimary:
+                    host_.invoke_holster_toggle_primary();
+                    host_.haptic(cmd.side, 0.38, 0.06);
+                    break;
+                case rig::CommandKind::HolsterNext:
+                    host_.invoke_holster_cycle(true);
+                    host_.haptic(cmd.side, 0.22, 0.03);
+                    break;
+                case rig::CommandKind::HolsterPrev:
+                    host_.invoke_holster_cycle(false);
+                    host_.haptic(cmd.side, 0.22, 0.03);
+                    break;
+                case rig::CommandKind::UnHolster:
+                    host_.invoke_unholster();
+                    host_.haptic(cmd.side, 0.30, 0.05);
+                    break;
+                case rig::CommandKind::ActionBarSlot:
+                    host_.invoke_action_bar_slot(cmd.arg);
+                    break;
+                case rig::CommandKind::ActionBarNext:
+                    host_.invoke_action_bar_cycle(true);
+                    host_.haptic(cmd.side, 0.20, 0.03);
+                    break;
+                case rig::CommandKind::ActionBarPrev:
+                    host_.invoke_action_bar_cycle(false);
+                    host_.haptic(cmd.side, 0.20, 0.03);
+                    break;
+                case rig::CommandKind::ActionBarActivateCurrent:
+                    host_.invoke_action_bar_activate_current();
+                    host_.haptic(cmd.side, 0.32, 0.05);
+                    break;
+                case rig::CommandKind::ChestCablePull:
+                    host_.try_switch_preferred_cable();
+                    host_.invoke_socket_action(host_.electric_socket());
+                    host_.haptic(cmd.side, 0.45, 0.10);
+                    break;
+                case rig::CommandKind::SwitchPreferredCable:
+                    host_.try_switch_preferred_cable();
+                    host_.haptic(cmd.side, 0.28, 0.04);
+                    break;
+                case rig::CommandKind::EquipmentInteract:
+                    host_.invoke_equipment_interact();
+                    host_.haptic(cmd.side, 0.30, 0.05);
+                    break;
+                case rig::CommandKind::CassettePlayPause:
+                    host_.invoke_cassette(0);
+                    host_.haptic(cmd.side, 0.22, 0.03);
+                    break;
+                case rig::CommandKind::CassetteNext:
+                    host_.invoke_cassette(1);
+                    host_.haptic(cmd.side, 0.24, 0.03);
+                    break;
+                case rig::CommandKind::CassettePrev:
+                    host_.invoke_cassette(2);
+                    host_.haptic(cmd.side, 0.24, 0.03);
+                    break;
+                case rig::CommandKind::CassetteMute:
+                    host_.invoke_cassette(3);
+                    host_.haptic(cmd.side, 0.22, 0.03);
+                    break;
+                case rig::CommandKind::Reload:
+                    host_.invoke_reload();
+                    host_.haptic(cmd.side, 0.36, 0.06);
+                    break;
+                case rig::CommandKind::SwitchAmmoOrMode:
+                    host_.invoke_switch_ammo_or_mode();
+                    host_.haptic(cmd.side, 0.28, 0.04);
+                    break;
+                case rig::CommandKind::InspectStart:
+                    host_.invoke_inspect(true);
+                    break;
+                case rig::CommandKind::InspectRelease:
+                    host_.invoke_inspect(false);
+                    break;
+                case rig::CommandKind::AdsStart:
+                    host_.invoke_ads(true);
+                    break;
+                case rig::CommandKind::AdsRelease:
+                    host_.invoke_ads(false);
+                    break;
+                case rig::CommandKind::ZoomToggle:
+                    host_.invoke_zoom_toggle();
+                    host_.haptic(cmd.side, 0.22, 0.03);
+                    break;
+                case rig::CommandKind::MeleeKickStart:
+                    host_.invoke_melee_kick(true);
+                    host_.haptic(cmd.side, 0.45, 0.08);
+                    break;
+                case rig::CommandKind::MeleeKickRelease:
+                    host_.invoke_melee_kick(false);
+                    break;
+                case rig::CommandKind::DropHeldItem:
+                    host_.invoke_drop();
+                    host_.haptic(cmd.side, 0.32, 0.05);
+                    break;
+                case rig::CommandKind::ThrowItem:
+                    host_.invoke_throw_item();
+                    break;
+                case rig::CommandKind::CameraReset:
+                    host_.invoke_camera_reset();
+                    break;
+                case rig::CommandKind::ToggleCentralMenu:
+                    if (!host_.invoke_controller_menu(L"PlayerMenu")) {
+                        menu_pulse_ticks_ = 4;
                     }
-                }
-            }
-
-            // 2. 3D UI widget click (aimed by THIS hand).
-            aim_widget_pointer(s);
-            if (host_.is_widget_hovered()) {
-                host_.invoke_input_action(L"OnPrimaryActionPressed");
-                trig_act_[i] = TriggerAction::Widget;
-                host_.haptic(s, 0.30, 0.04);
-                cvr::log::info("[vr-in] %s trigger -> Widget click", i ? "R" : "L");
-                continue;
-            }
-
-            // 3. Dropped pickup item.
-            if (f.active && f.in_reach && host_.try_collect_actor(hit_actor)) {
-                host_.haptic(s, 0.35, 0.06);
-                continue;
-            }
-
-            // 4. Direct InteractiveObjectComponent (doors, hatches, buttons, panels).
-            if (f.active && f.in_reach) {
-                const InteractiveHit ih = host_.find_interactive_on_hit(hit_actor, hit_comp, f.point);
-                if (ih.valid()) {
-                    if (ih.hold_time_s <= 0.05) {
-                        host_.invoke_interactive_object(ih.comp, ih.part_id, 0);
-                        trig_act_[i] = TriggerAction::InteractiveDirect;
-                        host_.haptic(s, 0.35, 0.06);
-                    } else {
-                        hold_io_comp_[i] = ih.comp;
-                        hold_part_id_[i] = ih.part_id;
-                        hold_elapsed_s_[i] = 0.0;
-                        hold_required_s_[i] = ih.hold_time_s;
-                        trig_act_[i] = TriggerAction::InteractiveHold;
-                        host_.haptic(s, 0.18, 0.03);
-                        cvr::log::info("[vr-in] %s trigger -> InteractiveHold (%.2fs) on %s",
-                                       i ? "R" : "L", ih.hold_time_s, ue::short_name(ih.comp).c_str());
-                    }
-                    continue;
-                }
-            }
-
-            // 5. InteractiveDetectorPointerComponent hover fallback.
-            if (f.active && f.in_reach && host_.has_pointer_hover() && host_.begin_pointer_interact(0)) {
-                trig_act_[i] = TriggerAction::PointerInteract;
-                host_.haptic(s, 0.30, 0.05);
-                continue;
-            }
-
-            // 6. Direct PlayerController + VoyageCharacterInputControlsComponent interact fallback.
-            if (f.active && f.in_reach) {
-                host_.begin_player_interaction(hit_actor, hit_comp);
-                host_.invoke_input_action(L"OnInteractOneStarted");
-                held_target_comp_[i] = hit_comp;
-                trig_act_[i] = TriggerAction::DirectInteract;
-                host_.haptic(s, 0.30, 0.05);
-                continue;
-            }
-
-            // 7. Empty air / equipped tool or weapon.
-            if (i == 1) {
-                host_.invoke_input_action(L"OnPrimaryActionPressed");
-                trig_act_[1] = TriggerAction::Primary;
-            } else {
-                host_.invoke_input_action(L"OnSecondaryActionPressed");
-                trig_act_[0] = TriggerAction::Secondary;
+                    break;
+                case rig::CommandKind::ToggleBuildMenu:
+                    host_.invoke_controller_menu(L"BuildMenu");
+                    break;
+                case rig::CommandKind::ToggleToolsMenu:
+                case rig::CommandKind::OpenWristRadial:
+                    host_.invoke_controller_menu(L"ToolsMenu");
+                    host_.haptic(cmd.side, 0.26, 0.04);
+                    break;
+                case rig::CommandKind::TogglePauseMenu:
+                    host_.invoke_controller_menu(L"PauseMenu");
+                    break;
+                case rig::CommandKind::PlacementConfirm:
+                    host_.invoke_placement_action(0);
+                    host_.haptic(cmd.side, 0.36, 0.06);
+                    break;
+                case rig::CommandKind::PlacementCancel:
+                    host_.invoke_placement_action(1);
+                    break;
+                case rig::CommandKind::PlacementRotate:
+                    host_.invoke_placement_action(cmd.arg >= 0 ? 2 : 3);
+                    host_.haptic(cmd.side, 0.16, 0.02);
+                    break;
+                case rig::CommandKind::PlacementCycleSnap:
+                    host_.invoke_placement_action(4);
+                    break;
+                case rig::CommandKind::PlacementNextPiece:
+                    host_.invoke_placement_action(5);
+                    break;
+                case rig::CommandKind::PlacementPrevPiece:
+                    host_.invoke_placement_action(6);
+                    break;
+                case rig::CommandKind::PlacementPieceRadial:
+                    host_.invoke_placement_action(7);
+                    break;
+                case rig::CommandKind::PlacementUndo:
+                    host_.invoke_placement_action(8);
+                    break;
+                case rig::CommandKind::PlacementRemove:
+                    host_.invoke_placement_action(9);
+                    break;
+                case rig::CommandKind::PlacementToggleStability:
+                    host_.invoke_placement_action(10);
+                    break;
+                case rig::CommandKind::PlacementToggleRoom:
+                    host_.invoke_placement_action(11);
+                    break;
+                case rig::CommandKind::TogglePoseableIk:
+                    if (arms_ != nullptr) arms_->toggle_poseable_ik();
+                    host_.haptic(Side::Left, 0.50, 0.08);
+                    host_.haptic(Side::Right, 0.50, 0.08);
+                    break;
+                default:
+                    break;
             }
         }
     }
 
-    update_bridge(vr_active, suppress_raw_x);
+    update_pointer_redirect(trig_held);
+
+    const uint64_t held = model_.held_actor();
+    if (held == 0) {
+        in.held_actor_present = true;
+    } else {
+        in.held_actor_present = host_.is_game_grabbing() ||
+                                ue::alive(reinterpret_cast<ue::UObject*>(static_cast<uintptr_t>(held)));
+    }
+
+    model_.tick(host_, in, step_dt);
+    update_bridge(vr_active, bridge_intent);
 
     for (int i = 0; i < 2; ++i) {
         const Side s = i == 0 ? Side::Left : Side::Right;
@@ -471,7 +745,8 @@ void InteractionModule::tick(float dt) {
                               host_.describe(a).c_str(), f.distance_m,
                               f.in_reach ? "" : ", far");
                 focus_summary_[i] = buf;
-                if (vr_active && f.in_reach) {
+                if (vr_active && f.in_reach && last_context_ != rig::InputContext::MenuOrRadial &&
+                    last_context_ != rig::InputContext::VehicleOrMount) {
                     host_.haptic(s, 0.15, 0.02);
                 }
                 cvr::log::info("[interact] %s hand focus: %s  d=%.2fm %s%s", side_name(s),
@@ -564,7 +839,7 @@ std::string InteractionModule::interaction_detail() const {
                        host_.verb_available(Verb::Interact);
     if (!verbs) return "partial verb binding; focus-only fallback active";
     if (host_.source() == PoseSource::VR) {
-        return "native both-hand VR (InteractiveObject + InputControls + Socket + Widget + PhysicsGrabber)";
+        return "v0.5.0 diegetic 8-zone + Shift chord + context-aware VR (menu/vehicle passthrough)";
     }
     return "model + verbs bound on simulated hands (opt-in sim mode)";
 }

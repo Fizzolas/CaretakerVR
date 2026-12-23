@@ -3,25 +3,17 @@
 // Strict Flatscreen Dormancy:
 //   When PoseSource == None (no headset active and [sim] enabled=false), this
 //   module releases any held actions, restores WidgetInteractionComponent,
-//   clears XInput remap flags, and returns immediately without polling keys
-//   or calling any game functions.
+//   clears XInput remap flags, resets body-slot/router state, and returns
+//   immediately without polling keys or calling any game functions.
 //
-// Symmetric both-hand VR control scheme (OpenXR actions from actions.json):
-//   L/R Grip press/release   -> Body chest socket cable switch (if near chest) OR
-//                               PhysicsGrabber Grab / Release (HandleTargetNew steered in post_tick)
-//   L/R Trigger press & hold -> Literal PC-click action on THAT hand's target:
-//                                 1. Held prop: ReadyToConnect -> Connect, else Throw/Poke
-//                                 2. Socket: ConnectCableToSocket / BreakConnection
-//                                 3. 3D UI widget: hold primary click (WidgetInteractionComponent + OnPrimaryAction)
-//                                 4. Dropped item: CollectActor
-//                                 5. InteractiveObjectComponent: direct InteractAction_Implementation
-//                                    (instant or hold for RequiredHoldTime with ramping haptics!)
-//                                 6. InteractiveDetectorPointerComponent hover -> OnInteractStart/Release
-//                                 7. Fallback: OnPlayerInteraction + OnInteractOneStarted + XInput X
-//                                 8. Empty air / weapon: R -> Primary, L -> Secondary
-//   Left X (AButtonLeft)     -> SwitchPreferredCable(ElectricSocket)
-//   Left Y (BButtonLeft)     -> Inventory/Menu (or with Left Grip held: toggle PoseableIk arms)
-//   Right A/B                -> Jump / Crouch (pass-through XInput)
+// v0.5.0 Diegetic + Chorded + Context-Aware VR Control Rig:
+//   * BodySlotTracker detects 8 yaw-locked torso/HMD-relative zones (BackRight,
+//     BackLeft, HipRight, HipLeft, ChestCenter, ChestLeft, TempleRight,
+//     WristLeft) plus melee-swing, throw-release, and raise-to-eye ADS gestures.
+//   * InputRouter selects context automatically (MenuOrRadial / VehicleOrMount
+//     / Placement / Carrying / Gameplay), handles the off-hand Grip Shift chord
+//     layer, and drives VrActionBridge with 100% XInput passthrough inside menus,
+//     radials, dialogs, and vehicles.
 #pragma once
 
 #include <cstdint>
@@ -31,6 +23,8 @@
 #include "diag/doctor.hpp"
 #include "host/Types.hpp"
 #include "interaction/model.hpp"
+#include "rig/body_slots.hpp"
+#include "rig/input_router.hpp"
 
 namespace cvr {
 
@@ -44,6 +38,12 @@ struct InteractionConfig {
     bool   show_hand_ray{true};
     bool   remap_actions{true};
     bool   log_vr_buttons{true};
+    bool   left_handed{false};
+    bool   diegetic_slots{true};
+    bool   shift_chords{true};
+    bool   physical_gestures{true};
+    bool   physical_ads{true};
+    bool   hand_aim_placement{true};
     double reach_m{2.0};
 };
 
@@ -64,6 +64,10 @@ public:
     InteractionConfig live_config() const { return cfg_; }
     void              apply_live_config(const InteractionConfig& cfg);
     std::string       focus_summary(Side s) const { return focus_summary_[s == Side::Left ? 0 : 1]; }
+    rig::InputContext input_context() const { return last_context_; }
+    bool              shift_active() const { return last_shift_active_; }
+    rig::BodyZone     body_zone(Side s) const { return last_zones_[s == Side::Left ? 0 : 1]; }
+    std::string       last_command() const { return last_command_; }
 
     diag::Status pointer_status() const;
     std::string  pointer_detail() const;
@@ -94,18 +98,24 @@ private:
     void aim_widget_pointer(Side s);
     void restore_pointer();
     void release_trigger_action(int i);
-    void update_bridge(bool vr_active, bool suppress_raw_x);
+    void handle_trigger_press(int i, bool is_holding);
+    void update_bridge(bool vr_active, const rig::BridgeIntent& intent);
 
     UevrHost& host_;
     InteractionConfig cfg_;
     ArmsModule* arms_{nullptr};
     VrActionBridge* bridge_{nullptr};
     interaction::Model model_{};
+    rig::BodySlotTracker body_tracker_{};
+    rig::InputRouter router_{};
     unsigned long long generation_{0};
     uint64_t last_focus_[2]{};
     std::string focus_summary_[2]{"none", "none"};
+    rig::InputContext last_context_{rig::InputContext::Gameplay};
+    bool              last_shift_active_{false};
+    rig::BodyZone     last_zones_[2]{rig::BodyZone::None, rig::BodyZone::None};
+    std::string       last_command_{"none"};
     Edge grab_[2], release_[2], connect_, cable_key_, ptr_key_;
-    Edge vr_grip_[2], vr_trigger_[2], vr_a_[2], vr_b_[2];
 
     TriggerAction trig_act_[2]{};
     void*   held_target_comp_[2]{};

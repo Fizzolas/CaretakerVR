@@ -163,6 +163,10 @@ void UevrHost::bind_pawn_components() {
     electric_socket_ = nullptr;
     input_controls_ = nullptr;
     weapon_holster_ = nullptr;
+    equipment_comp_ = nullptr;
+    action_bar_ = nullptr;
+    placement_comp_ = nullptr;
+    controller_input_controls_ = nullptr;
     melee_mesh_ = nullptr;
     last_hit_comp_ = {};
 
@@ -174,15 +178,33 @@ void UevrHost::bind_pawn_components() {
     electric_socket_ = ue::component_named(pawn_, "ElectricSocket");
     input_controls_ = ue::component_named(pawn_, "PlayerInputComponent");
     weapon_holster_ = ue::component_named(pawn_, "WeaponHolsterComponent");
+    equipment_comp_ = ue::component_named(pawn_, "EquipmentComponent");
+    if (!ue::alive(equipment_comp_) && ue::alive(pc_)) {
+        ue::Call c(pc_, L"GetEquipmentComponent");
+        if (c && c.invoke()) equipment_comp_ = c.get_obj();
+    }
+    if (ue::alive(pc_)) {
+        ue::Call c(pc_, L"GetActionBarComponent");
+        if (c && c.invoke()) action_bar_ = c.get_obj();
+    }
+    placement_comp_ = ue::component_named(pawn_, "LocationFabricatorPlacementComponent");
+    controller_input_controls_ = ue::component_named(pawn_, "ActionInputControls");
+    if (!ue::alive(controller_input_controls_) && ue::alive(pc_)) {
+        controller_input_controls_ = ue::component_named(pc_, "ActionInputControls");
+    }
     melee_mesh_ = ue::component_named(pawn_, "MeleeWeaponMesh");
 
-    cvr::log::info("[host] components: PhysicsGrabber=%s InteractivePointer=%s WidgetInter=%s ElectricSocket=%s InputControls=%s Holster=%s MeleeMesh=%s",
+    cvr::log::info("[host] components: PhysicsGrabber=%s InteractivePointer=%s WidgetInter=%s ElectricSocket=%s InputControls=%s Holster=%s Equip=%s ActionBar=%s Placement=%s CtrlInput=%s MeleeMesh=%s",
                    grabber_ ? "ok" : "missing",
                    pointer_ ? "ok" : "missing",
                    widget_inter_ ? "ok" : "missing",
                    electric_socket_ ? "ok" : "missing",
                    input_controls_ ? "ok" : "missing",
                    weapon_holster_ ? "ok" : "missing",
+                   equipment_comp_ ? "ok" : "missing",
+                   action_bar_ ? "ok" : "missing",
+                   placement_comp_ ? "ok" : "missing",
+                   controller_input_controls_ ? "ok" : "missing",
                    melee_mesh_ ? "ok" : "missing");
 }
 
@@ -512,12 +534,14 @@ void UevrHost::ensure_action_handles() const {
             h_trigger_ = VR::get_action_handle("/actions/default/in/Trigger");
             h_a_left_  = VR::get_action_handle("/actions/default/in/AButtonLeft");
             h_b_left_  = VR::get_action_handle("/actions/default/in/BButtonLeft");
-            h_a_right_ = VR::get_action_handle("/actions/default/in/AButtonRight");
-            h_b_right_ = VR::get_action_handle("/actions/default/in/BButtonRight");
-            cvr::log::info("[vr] actions resolved: grip=%s trigger=%s A(L/R)=%s/%s B(L/R)=%s/%s",
+            h_a_right_     = VR::get_action_handle("/actions/default/in/AButtonRight");
+            h_b_right_     = VR::get_action_handle("/actions/default/in/BButtonRight");
+            h_stick_click_ = VR::get_action_handle("/actions/default/in/JoystickClick");
+            cvr::log::info("[vr] actions resolved: grip=%s trigger=%s A(L/R)=%s/%s B(L/R)=%s/%s stick_click=%s",
                            h_grip_ ? "ok" : "null", h_trigger_ ? "ok" : "null",
                            h_a_left_ ? "ok" : "null", h_a_right_ ? "ok" : "null",
-                           h_b_left_ ? "ok" : "null", h_b_right_ ? "ok" : "null");
+                           h_b_left_ ? "ok" : "null", h_b_right_ ? "ok" : "null",
+                           h_stick_click_ ? "ok" : "null");
         } catch (...) {
             cvr::log::warn("[vr] failed to resolve OpenXR action handles");
         }
@@ -533,6 +557,9 @@ VrButtons UevrHost::vr_buttons() const {
             out.trigger[i] = virtual_hmd_.buttons.trigger[i];
             out.a[i] = virtual_hmd_.buttons.a[i];
             out.b[i] = virtual_hmd_.buttons.b[i];
+            out.stick_click[i] = virtual_hmd_.buttons.stick_click[i];
+            out.stick_x[i] = virtual_hmd_.buttons.stick_x[i];
+            out.stick_y[i] = virtual_hmd_.buttons.stick_y[i];
         }
         return out;
     }
@@ -554,6 +581,16 @@ VrButtons UevrHost::vr_buttons() const {
             if (h_b_left_)  out.b[0] = VR::is_action_active_any_joystick(h_b_left_);
             if (h_a_right_) out.a[1] = VR::is_action_active_any_joystick(h_a_right_);
             if (h_b_right_) out.b[1] = VR::is_action_active_any_joystick(h_b_right_);
+            if (h_stick_click_) {
+                out.stick_click[0] = VR::is_action_active(h_stick_click_, left_src);
+                out.stick_click[1] = VR::is_action_active(h_stick_click_, right_src);
+            }
+            const UEVR_Vector2f l_ax = VR::get_joystick_axis(left_src);
+            const UEVR_Vector2f r_ax = VR::get_joystick_axis(right_src);
+            if (std::isfinite(l_ax.x)) out.stick_x[0] = l_ax.x;
+            if (std::isfinite(l_ax.y)) out.stick_y[0] = l_ax.y;
+            if (std::isfinite(r_ax.x)) out.stick_x[1] = r_ax.x;
+            if (std::isfinite(r_ax.y)) out.stick_y[1] = r_ax.y;
         } catch (...) {
         }
     });
@@ -618,11 +655,19 @@ TraceResult UevrHost::trace_hand(Side s, double reach_m) const {
 }
 
 bool UevrHost::hand_near_body_socket(Side s, double radius_cm) const {
-    if (!world_ready_ || !ue::alive(electric_socket_)) return false;
+    Vec3 sloc{};
+    if (!body_socket_world_pos(sloc)) return false;
     const HandPose h = hand(s);
     if (!h.valid) return false;
+    return distance(h.pos, sloc) <= radius_cm;
+}
+
+bool UevrHost::body_socket_world_pos(Vec3& out) const {
+    if (!world_ready_ || !ue::alive(electric_socket_)) return false;
     const Vec3 sloc = ue::component_location(electric_socket_);
-    return is_sane(sloc) && distance(h.pos, sloc) <= radius_cm;
+    if (!is_sane(sloc)) return false;
+    out = sloc;
+    return true;
 }
 
 bool UevrHost::trace_clear(Vec3 from, Vec3 to) const {
@@ -827,8 +872,446 @@ bool UevrHost::is_using_ladder() const {
 
 bool UevrHost::in_vehicle() const {
     if (!ue::alive(pawn_)) return false;
+    if (ue::is_a(pawn_, L"Class /Script/Voyage.VoyageVehiclePawn") ||
+        ue::is_a(pawn_, L"Class /Script/Voyage.VoyageMountablePawn") ||
+        ue::is_a(pawn_, L"Class /Script/Voyage.VoyageModuleOperatorPawn")) {
+        return true;
+    }
     ue::Call c(pawn_, L"GetPossessedVehicle");
     return c && c.invoke() && ue::alive(c.get_obj());
+}
+
+bool UevrHost::is_menu_or_radial_open() const {
+    if (!ue::alive(pc_)) return false;
+    bool open = false;
+    cvr::seh::call([&] {
+        try {
+            if (ue::read_bool(pc_, L"bShowMouseCursor", false)) { open = true; return; }
+            {
+                ue::Call c(pc_, L"HasActiveDialog");
+                if (c && c.invoke() && c.get_b()) { open = true; return; }
+            }
+            {
+                ue::Call c(pc_, L"HasCameraWidgetFocus");
+                if (c && c.invoke() && c.get_b()) { open = true; return; }
+            }
+            {
+                ue::Call c(pc_, L"HasIntroWidgetFocus");
+                if (c && c.invoke() && c.get_b()) { open = true; return; }
+            }
+            {
+                ue::Call c(pc_, L"GetPlayerFocusWidget");
+                if (c && c.invoke() && ue::alive(c.get_obj())) { open = true; return; }
+            }
+            {
+                ue::Call c(pc_, L"GetTopInputStack");
+                if (c && c.invoke() && c.get_b()) {
+                    void* data = c.data(L"OutInputState");
+                    ue::FProperty* sp = c.param(L"OutInputState");
+                    if (data && sp) {
+                        auto* us = static_cast<ue::API::FStructProperty*>(sp)->get_struct();
+                        if (us) {
+                            auto check_flag = [&](std::wstring_view nm) {
+                                ue::FProperty* fp = ue::find_property(us, nm);
+                                if (fp && ue::prop_type(fp) == "BoolProperty") {
+                                    return static_cast<ue::API::FBoolProperty*>(fp)->get_value_from_object(data);
+                                }
+                                return false;
+                            };
+                            if (check_flag(L"bFocusWidget") ||
+                                check_flag(L"WidgetConsumesInputs") ||
+                                check_flag(L"bShowMouseCursor")) {
+                                open = true;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (...) {
+        }
+    });
+    return open;
+}
+
+bool UevrHost::is_placement_active() const {
+    if (!ue::alive(placement_comp_)) return false;
+    return ue::alive(ue::read_object(placement_comp_, L"CurrentItem"));
+}
+
+bool UevrHost::is_equipped_ballistic() const {
+    ue::UObject* eq = active_equipped_actor();
+    return ue::alive(eq) && ue::is_a(eq, L"Class /Script/Voyage.VoyageWeaponBallistic");
+}
+
+bool UevrHost::simulate_input_action(ue::UObject* input_action, double x, double y, uint8_t value_type) {
+    if (!ue::alive(pc_) || !ue::alive(input_action)) return false;
+    ue::UObject* lib = ue::cdo(L"Class /Script/Voyage.VoyageBlueprintUIFunctionLibrary");
+    if (!ue::alive(lib)) return false;
+    bool ok = false;
+    cvr::seh::call([&] {
+        try {
+            ue::Call c(lib, L"SimulatePlayerInputAction");
+            if (!c) return;
+            c.obj(L"InPlayerController", pc_).obj(L"InputAction", input_action);
+            if (ue::FProperty* av = c.param(L"ActionValue")) {
+                const int sz = ue::struct_size_of(av);
+                if (sz >= 25) {
+                    uint8_t raw[32]{};
+                    double dvals[3]{x, y, 0.0};
+                    std::memcpy(raw, dvals, sizeof(dvals));
+                    raw[24] = value_type;
+                    c.set_raw(L"ActionValue", raw, static_cast<std::size_t>(sz <= 32 ? sz : 32));
+                } else if (sz >= 13) {
+                    uint8_t raw[16]{};
+                    float fvals[3]{static_cast<float>(x), static_cast<float>(y), 0.0f};
+                    std::memcpy(raw, fvals, sizeof(fvals));
+                    raw[12] = value_type;
+                    c.set_raw(L"ActionValue", raw, static_cast<std::size_t>(sz <= 16 ? sz : 16));
+                }
+            }
+            ok = c.invoke() && c.get_b();
+        } catch (...) {
+            ok = false;
+        }
+    });
+    return ok;
+}
+
+bool UevrHost::invoke_holster_slot(int slot) {
+    if (slot < 0 || slot > 3) return false;
+    static constexpr const wchar_t* kFns[4] = {L"OnHolsterBar0", L"OnHolsterBar1", L"OnHolsterBar2", L"OnHolsterBar3"};
+    if (invoke_input_action(kFns[slot])) return true;
+    if (ue::alive(weapon_holster_)) {
+        ue::Call c(weapon_holster_, L"DrawFromHolster");
+        if (c) {
+            c.i32(L"SlotIndex", slot);
+            return c.invoke() && c.get_b();
+        }
+    }
+    return false;
+}
+
+bool UevrHost::invoke_holster_toggle_primary() {
+    int chosen = 0;
+    if (ue::alive(weapon_holster_)) {
+        ue::Call c(weapon_holster_, L"GetChosenSlot");
+        if (c && c.invoke()) {
+            const int v = c.get_i32();
+            if (v == 0) chosen = 1;
+            else chosen = 0;
+        }
+    }
+    return invoke_holster_slot(chosen);
+}
+
+bool UevrHost::invoke_holster_cycle(bool next) {
+    if (invoke_input_action(next ? L"OnHolsterNext" : L"OnHolsterPrev")) return true;
+    if (ue::alive(weapon_holster_)) {
+        ue::Call c(weapon_holster_, L"ShiftActiveSlot");
+        if (c) {
+            c.b(L"bForward", next);
+            return c.invoke() && c.get_b();
+        }
+    }
+    return false;
+}
+
+bool UevrHost::invoke_unholster() {
+    return invoke_input_action(L"OnUnHolster");
+}
+
+bool UevrHost::invoke_action_bar_slot(int slot) {
+    if (slot < 0 || slot > 7) return false;
+    static constexpr const wchar_t* kFns[8] = {
+        L"OnBar0", L"OnBar1", L"OnBar2", L"OnBar3", L"OnBar4", L"OnBar5", L"OnBar6", L"OnBar7"
+    };
+    if (invoke_input_action(kFns[slot])) return true;
+    if (ue::alive(action_bar_)) {
+        ue::Call c(action_bar_, L"ActivateSlot");
+        if (c) {
+            c.i32(L"SlotIndex", slot);
+            return c.invoke();
+        }
+    }
+    return false;
+}
+
+bool UevrHost::invoke_action_bar_cycle(bool next) {
+    if (invoke_input_action(next ? L"OnBarNext" : L"OnBarPrev")) return true;
+    if (ue::alive(action_bar_)) {
+        ue::Call c(action_bar_, L"ShiftActiveSlot");
+        if (c) {
+            c.b(L"bForward", next);
+            return c.invoke() && c.get_b();
+        }
+    }
+    return false;
+}
+
+bool UevrHost::invoke_action_bar_activate_current() {
+    if (!ue::alive(action_bar_)) return false;
+    ue::Call g(action_bar_, L"GetActiveSlot");
+    if (!g || !g.invoke()) return false;
+    const int idx_slot = g.get_i32();
+    return idx_slot >= 0 ? invoke_action_bar_slot(idx_slot) : false;
+}
+
+bool UevrHost::invoke_interact_two(bool started, Side s) {
+    if (started) {
+        const HandPose aim = hand_aim(s);
+        const double w2m = world_to_meters_ > 1.0 ? world_to_meters_ : 100.0;
+        const TraceResult tr = trace_hand(s, 2.5);
+        ue::UObject* hit_comp = last_hit_component(s);
+        auto* hit_actor = tr.hit ? reinterpret_cast<ue::UObject*>(static_cast<uintptr_t>(tr.actor_id)) : nullptr;
+        const Vec3 hit_pt = tr.hit ? (aim.pos + q_forward(aim.rot) * (tr.distance_m * w2m)) : Vec3{};
+        if (tr.hit && ue::alive(hit_actor)) {
+            const InteractiveHit ih = find_interactive_on_hit(hit_actor, hit_comp, hit_pt);
+            if (ih.valid() && invoke_interactive_object(ih.comp, ih.part_id, 1)) return true;
+        }
+        if (has_pointer_hover() && begin_pointer_interact(1)) return true;
+        return invoke_input_action(L"OnInteractTwoStarted");
+    }
+    return invoke_input_action(L"OnInteractTwoCompleted");
+}
+
+bool UevrHost::invoke_reload() {
+    ue::UObject* eq = active_equipped_actor();
+    if (ue::alive(eq) && ue::is_a(eq, L"Class /Script/Voyage.VoyageWeaponBallistic")) {
+        ue::Call c(eq, L"HandleReloadInput");
+        if (c && ue::alive(pc_)) {
+            c.obj(L"InController", pc_);
+            if (c.invoke()) return true;
+        }
+        if (ue::UObject* act = ue::read_object(eq, L"ReloadAction")) {
+            if (simulate_input_action(act, 1.0, 0.0, 0)) return true;
+        }
+    }
+    return false;
+}
+
+bool UevrHost::invoke_switch_ammo_or_mode() {
+    ue::UObject* eq = active_equipped_actor();
+    if (!ue::alive(eq)) return false;
+    if (ue::is_a(eq, L"Class /Script/Voyage.VoyageWeaponBallistic")) {
+        if (ue::UObject* act = ue::read_object(eq, L"SwitchAmmoAction")) {
+            if (simulate_input_action(act, 1.0, 0.0, 0)) return true;
+        }
+    }
+    ue::Call n(eq, L"GetNumActivations");
+    if (n && n.invoke()) {
+        const int count = n.get_i32();
+        if (count > 1) {
+            int cur = 0;
+            ue::Call g(eq, L"GetActivationIndex");
+            if (g && g.invoke()) cur = g.get_i32();
+            ue::Call s(eq, L"SetActivationIndex");
+            if (s) {
+                s.i32(L"NewIndex", (cur + 1) % count);
+                return s.invoke();
+            }
+        }
+    }
+    return false;
+}
+
+bool UevrHost::invoke_equipment_interact() {
+    if (!ue::alive(equipment_comp_) || !ue::alive(pc_)) return false;
+    for (int slot = 0; slot < 3; ++slot) {
+        ue::Call g(equipment_comp_, L"GetEquippedSlotActor");
+        if (!g) break;
+        g.i32(L"SlotIndex", slot);
+        if (!g.invoke()) continue;
+        ue::UObject* eq = g.get_obj();
+        if (!ue::alive(eq)) continue;
+        ue::Call c(equipment_comp_, L"OnEquipmentInteractPressed");
+        if (c) {
+            c.obj(L"Controller", pc_).obj(L"Equipment", eq).i32(L"InteractIndex", 0);
+            if (c.invoke()) return true;
+        }
+        ue::Call ec(eq, L"EquipmentInteractPressed");
+        if (ec) {
+            ec.obj(L"InController", pc_).i32(L"InteractIndex", 0);
+            if (ec.invoke() && ec.get_b()) return true;
+        }
+    }
+    return false;
+}
+
+bool UevrHost::invoke_melee_kick(bool started) {
+    if (started) {
+        if (invoke_input_action(L"OnKickActionStarted")) return true;
+        if (ue::alive(pawn_)) {
+            ue::Call c(pawn_, L"ShootMeleeAbility");
+            if (c) return c.invoke();
+        }
+        return false;
+    }
+    return invoke_input_action(L"OnKickActionReleased");
+}
+
+bool UevrHost::invoke_inspect(bool started) {
+    return invoke_input_action(started ? L"OnInspectStarted" : L"OnInspectReleased");
+}
+
+bool UevrHost::invoke_ads(bool started) {
+    return invoke_input_action(started ? L"OnADSActionStarted" : L"OnADSActionReleased");
+}
+
+bool UevrHost::invoke_zoom_toggle() {
+    if (invoke_input_action(L"OnCameraPressedAction")) return true;
+    return invoke_input_action(L"OnCameraAction");
+}
+
+bool UevrHost::invoke_drop() {
+    if (invoke_input_action(L"OnDropAction")) return true;
+    ue::UObject* eq = active_equipped_actor();
+    if (ue::alive(eq) && ue::alive(pc_)) {
+        ue::Call c(eq, L"EquipmentDrop");
+        if (c) {
+            c.obj(L"InController", pc_);
+            return c.invoke();
+        }
+    }
+    return false;
+}
+
+bool UevrHost::invoke_throw_item() {
+    return invoke_input_action(L"OnThrowAction");
+}
+
+bool UevrHost::invoke_camera_reset() {
+    return invoke_input_action(L"OnCameraReset");
+}
+
+bool UevrHost::invoke_cassette(int op) {
+    switch (op) {
+        case 0: return invoke_input_action(L"OnCassettePlayAction") || invoke_input_action(L"OnCassettePauseAction");
+        case 1: return invoke_input_action(L"OnCassetteForwardAction");
+        case 2: return invoke_input_action(L"OnCassetteBackwardAction");
+        case 3: return invoke_input_action(L"OnCassetteMuteAction");
+        default: return false;
+    }
+}
+
+bool UevrHost::invoke_controller_menu(std::wstring_view prop_name) {
+    if (!ue::alive(controller_input_controls_)) return false;
+    ue::UObject* asset = ue::read_object(controller_input_controls_, L"InputAsset");
+    if (!ue::alive(asset)) return false;
+    ue::UObject* action = ue::read_object(asset, prop_name);
+    if (!ue::alive(action)) return false;
+    const bool ok = simulate_input_action(action, 1.0, 0.0, 0);
+    cvr::log::info("[host] controller menu %s -> %s", ue::narrow(prop_name).c_str(), ok ? "ok" : "false");
+    return ok;
+}
+
+bool UevrHost::invoke_grab_rotate(double h, double v) {
+    if (!ue::alive(grabber_)) return false;
+    bool ok = false;
+    if (std::fabs(h) > 0.35) {
+        if (ue::UObject* act = ue::read_object(grabber_, L"RotateActionHorizontal")) {
+            ok = simulate_input_action(act, h, 0.0, 1) || ok;
+        }
+    }
+    if (std::fabs(v) > 0.35) {
+        if (ue::UObject* act = ue::read_object(grabber_, L"RotateActionVertical")) {
+            ok = simulate_input_action(act, v, 0.0, 1) || ok;
+        }
+    }
+    return ok;
+}
+
+bool UevrHost::invoke_grab_slack(bool inc) {
+    if (!ue::alive(grabber_)) return false;
+    ue::UObject* act = ue::read_object(grabber_, inc ? L"AdjustSlackIncrease" : L"AdjustSlackDecrease");
+    return simulate_input_action(act, 1.0, 0.0, 0);
+}
+
+bool UevrHost::invoke_grab_placement_toggle() {
+    if (!ue::alive(grabber_)) return false;
+    ue::UObject* act = ue::read_object(grabber_, L"PlacementAction");
+    return simulate_input_action(act, 1.0, 0.0, 0);
+}
+
+bool UevrHost::invoke_grab_cable_extender() {
+    if (!ue::alive(grabber_)) return false;
+    ue::UObject* act = ue::read_object(grabber_, L"CreateCableExtenderAction");
+    return simulate_input_action(act, 1.0, 0.0, 0);
+}
+
+bool UevrHost::steer_placement_aim(Side s) {
+    if (!is_placement_active() || !ue::alive(pawn_)) return false;
+    const HandPose aim = hand_aim(s);
+    if (!aim.valid) return false;
+    double max_dist = 500.0;
+    ue::read_real(placement_comp_, L"MaxPlacementDistance", max_dist);
+    if (!std::isfinite(max_dist) || max_dist < 50.0) max_dist = 500.0;
+    const Vec3 dir = q_forward(aim.rot);
+    const ue::Hit hit = ue::line_trace(pawn_, aim.pos, aim.pos + dir * max_dist);
+    const Vec3 loc = hit.hit ? hit.impact : (aim.pos + dir * std::min(max_dist, 260.0));
+    return ue::write_vec(placement_comp_, L"PlacementLocation", loc);
+}
+
+bool UevrHost::invoke_placement_action(int op) {
+    if (!ue::alive(placement_comp_)) return false;
+    ue::UObject* item = ue::read_object(placement_comp_, L"CurrentItem");
+    ue::UObject* gen = nullptr;
+    if (ue::alive(item)) {
+        ue::Call gg(placement_comp_, L"GetGenerator");
+        if (gg) {
+            gg.obj(L"InItem", item);
+            if (gg.invoke()) gen = gg.get_obj();
+        }
+    }
+    auto call_gen = [&](std::wstring_view fn) -> bool {
+        if (!ue::alive(gen)) return false;
+        ue::Call c(gen, fn);
+        return c && c.invoke();
+    };
+    auto sim_gen_action = [&](std::wstring_view prop) -> bool {
+        if (!ue::alive(gen)) return false;
+        ue::UObject* act = ue::read_object(gen, prop);
+        return ue::alive(act) && simulate_input_action(act, 1.0, 0.0, 0);
+    };
+
+    switch (op) {
+        case 0: // confirm
+            return sim_gen_action(L"PlaceAction") || invoke_input_action(L"OnPrimaryActionPressed");
+        case 1: // cancel
+            if (sim_gen_action(L"CancelAction")) return true;
+            {
+                ue::Call cg(placement_comp_, L"ClearGhost");
+                return cg && cg.invoke();
+            }
+        case 2: // rotate +
+        case 3: // rotate -
+            return call_gen(L"Rotate") || sim_gen_action(L"RotatePieceAction");
+        case 4: // snap
+            return call_gen(L"CycleSnap") || sim_gen_action(L"SnapAction");
+        case 5: // next piece
+            if (ue::alive(gen)) {
+                ue::Call c(gen, L"CyclePiece");
+                if (c) { c.i32(L"InDirection", 1); if (c.invoke()) return true; }
+            }
+            return sim_gen_action(L"NextPieceAction");
+        case 6: // prev piece
+            if (ue::alive(gen)) {
+                ue::Call c(gen, L"CyclePiece");
+                if (c) { c.i32(L"InDirection", -1); if (c.invoke()) return true; }
+            }
+            return sim_gen_action(L"PreviousPieceAction");
+        case 7: // radial
+            return sim_gen_action(L"PieceRadialAction");
+        case 8: // undo
+            return sim_gen_action(L"UndoAction");
+        case 9: // remove
+            return sim_gen_action(L"RemoveAction");
+        case 10: // stability
+            return sim_gen_action(L"StabilityViewAction");
+        case 11: // room
+            return sim_gen_action(L"RoomAction");
+        default:
+            return false;
+    }
 }
 
 bool UevrHost::can_stow_grabbed() const {

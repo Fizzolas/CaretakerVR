@@ -30,7 +30,7 @@
 #include <string>
 
 #ifndef CVR_VERSION
-#define CVR_VERSION "0.4.0"
+#define CVR_VERSION "0.5.0"
 #endif
 
 namespace {
@@ -189,6 +189,12 @@ struct CoreState {
         seed("interaction", "reach_m", "2.0");
         seed("vr_input", "remap_actions", "true");
         seed("vr_input", "log_buttons", "true");
+        seed("vr_input", "left_handed", "false");
+        seed("vr_input", "diegetic_slots", "true");
+        seed("vr_input", "shift_chords", "true");
+        seed("vr_input", "physical_gestures", "true");
+        seed("vr_input", "physical_ads", "true");
+        seed("vr_input", "hand_aim_placement", "true");
         seed("vr_lumen", "enabled", "true");
         seed("vr_lumen", "preset", "balanced");
         seed("vr_lumen", "stereo_optimizations", "true");
@@ -282,6 +288,12 @@ bool core_startup(const void* uevr_init_param) {
         icfg.reach_m = st.config.get_double("interaction", "reach_m", 2.0);
         icfg.remap_actions = st.config.get_bool("vr_input", "remap_actions", true);
         icfg.log_vr_buttons = st.config.get_bool("vr_input", "log_buttons", true);
+        icfg.left_handed = st.config.get_bool("vr_input", "left_handed", false);
+        icfg.diegetic_slots = st.config.get_bool("vr_input", "diegetic_slots", true);
+        icfg.shift_chords = st.config.get_bool("vr_input", "shift_chords", true);
+        icfg.physical_gestures = st.config.get_bool("vr_input", "physical_gestures", true);
+        icfg.physical_ads = st.config.get_bool("vr_input", "physical_ads", true);
+        icfg.hand_aim_placement = st.config.get_bool("vr_input", "hand_aim_placement", true);
 
         registry.add(std::make_unique<HostModule>(*st.host));
         auto probe_ptr = std::make_unique<cvr::ProbeModule>(*st.host);

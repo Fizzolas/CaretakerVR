@@ -384,6 +384,30 @@ void TelemetryModule::apply_config_text(const std::string& body) {
             ic.remap_actions = parse_bool_val(v, ic.remap_actions);
             if (persist) config_.set_string("vr_input", "remap_actions", ic.remap_actions ? "true" : "false");
             changed = true;
+        } else if (k == "left_handed") {
+            ic.left_handed = parse_bool_val(v, ic.left_handed);
+            if (persist) config_.set_string("vr_input", "left_handed", ic.left_handed ? "true" : "false");
+            changed = true;
+        } else if (k == "diegetic_slots") {
+            ic.diegetic_slots = parse_bool_val(v, ic.diegetic_slots);
+            if (persist) config_.set_string("vr_input", "diegetic_slots", ic.diegetic_slots ? "true" : "false");
+            changed = true;
+        } else if (k == "shift_chords") {
+            ic.shift_chords = parse_bool_val(v, ic.shift_chords);
+            if (persist) config_.set_string("vr_input", "shift_chords", ic.shift_chords ? "true" : "false");
+            changed = true;
+        } else if (k == "physical_gestures") {
+            ic.physical_gestures = parse_bool_val(v, ic.physical_gestures);
+            if (persist) config_.set_string("vr_input", "physical_gestures", ic.physical_gestures ? "true" : "false");
+            changed = true;
+        } else if (k == "physical_ads") {
+            ic.physical_ads = parse_bool_val(v, ic.physical_ads);
+            if (persist) config_.set_string("vr_input", "physical_ads", ic.physical_ads ? "true" : "false");
+            changed = true;
+        } else if (k == "hand_aim_placement") {
+            ic.hand_aim_placement = parse_bool_val(v, ic.hand_aim_placement);
+            if (persist) config_.set_string("vr_input", "hand_aim_placement", ic.hand_aim_placement ? "true" : "false");
+            changed = true;
         } else if (k == "decouple_hand_from_camera") {
             vc.decouple_hand_from_camera = parse_bool_val(v, vc.decouple_hand_from_camera);
             if (persist) config_.set_string("vr_camera", "decouple_hand_from_camera", vc.decouple_hand_from_camera ? "true" : "false");
@@ -503,6 +527,12 @@ std::string TelemetryModule::apply_virtual_hmd_text(const std::string& body) {
         else if (k == "r_a") cfg.buttons.a[1] = parse_bool_val(v, cfg.buttons.a[1]);
         else if (k == "l_b") cfg.buttons.b[0] = parse_bool_val(v, cfg.buttons.b[0]);
         else if (k == "r_b") cfg.buttons.b[1] = parse_bool_val(v, cfg.buttons.b[1]);
+        else if (k == "l_stick_click") cfg.buttons.stick_click[0] = parse_bool_val(v, cfg.buttons.stick_click[0]);
+        else if (k == "r_stick_click") cfg.buttons.stick_click[1] = parse_bool_val(v, cfg.buttons.stick_click[1]);
+        else if (k == "l_stick_x") { double d = 0.0; if (std::sscanf(v.c_str(), "%lf", &d) == 1) cfg.buttons.stick_x[0] = d; }
+        else if (k == "l_stick_y") { double d = 0.0; if (std::sscanf(v.c_str(), "%lf", &d) == 1) cfg.buttons.stick_y[0] = d; }
+        else if (k == "r_stick_x") { double d = 0.0; if (std::sscanf(v.c_str(), "%lf", &d) == 1) cfg.buttons.stick_x[1] = d; }
+        else if (k == "r_stick_y") { double d = 0.0; if (std::sscanf(v.c_str(), "%lf", &d) == 1) cfg.buttons.stick_y[1] = d; }
     }
     host_.set_virtual_hmd(cfg);
     char buf[160];
@@ -571,6 +601,13 @@ std::string TelemetryModule::build_inspect_json() const {
     out += "\"attached_equip\":\"" + json_escape(arms_.attached_equip_name()) + "\",";
     out += "\"on_ladder\":" + std::string(host_.is_using_ladder() ? "true" : "false") + ",";
     out += "\"in_vehicle\":" + std::string(host_.in_vehicle() ? "true" : "false") + ",";
+    out += "\"menu_open\":" + std::string(host_.is_menu_or_radial_open() ? "true" : "false") + ",";
+    out += "\"placement_active\":" + std::string(host_.is_placement_active() ? "true" : "false") + ",";
+    out += "\"input_context\":\"" + std::string(rig::to_string(interact_.input_context())) + "\",";
+    out += "\"shift_active\":" + std::string(interact_.shift_active() ? "true" : "false") + ",";
+    out += "\"body_zone_l\":\"" + std::string(rig::to_string(interact_.body_zone(Side::Left))) + "\",";
+    out += "\"body_zone_r\":\"" + std::string(rig::to_string(interact_.body_zone(Side::Right))) + "\",";
+    out += "\"last_command\":\"" + json_escape(interact_.last_command()) + "\",";
     out += "\"left\":" + hand_json(Side::Left) + ",";
     out += "\"right\":" + hand_json(Side::Right) + ",";
     out += "\"lumen_vr\":" + lumen_vr_.live_readback_json();
@@ -655,6 +692,13 @@ void TelemetryModule::refresh_snapshot(float dt) {
 
     j += "\"focus_l\":\"" + json_escape(interact_.focus_summary(Side::Left)) + "\",";
     j += "\"focus_r\":\"" + json_escape(interact_.focus_summary(Side::Right)) + "\",";
+    j += "\"input_context\":\"" + std::string(rig::to_string(interact_.input_context())) + "\",";
+    j += "\"shift_active\":" + std::string(interact_.shift_active() ? "true" : "false") + ",";
+    j += "\"body_zone_l\":\"" + std::string(rig::to_string(interact_.body_zone(Side::Left))) + "\",";
+    j += "\"body_zone_r\":\"" + std::string(rig::to_string(interact_.body_zone(Side::Right))) + "\",";
+    j += "\"last_command\":\"" + json_escape(interact_.last_command()) + "\",";
+    j += "\"menu_open\":" + std::string(host_.world_ready() && host_.is_menu_or_radial_open() ? "true" : "false") + ",";
+    j += "\"placement_active\":" + std::string(host_.world_ready() && host_.is_placement_active() ? "true" : "false") + ",";
     j += "\"tuning\":{";
     j += "\"arms_mode\":\"" + json_escape(arms_.active_mode_name()) + "\",";
     j += "\"left_rot_offset_deg\":\"" + fmt_rot(ac.rot_offset[0]) + "\",";
@@ -666,6 +710,12 @@ void TelemetryModule::refresh_snapshot(float dt) {
     j += "\"reach_m\":" + std::string(rbuf) + ",";
     j += "\"show_hand_ray\":" + std::string(ic.show_hand_ray ? "true" : "false") + ",";
     j += "\"remap_actions\":" + std::string(ic.remap_actions ? "true" : "false") + ",";
+    j += "\"left_handed\":" + std::string(ic.left_handed ? "true" : "false") + ",";
+    j += "\"diegetic_slots\":" + std::string(ic.diegetic_slots ? "true" : "false") + ",";
+    j += "\"shift_chords\":" + std::string(ic.shift_chords ? "true" : "false") + ",";
+    j += "\"physical_gestures\":" + std::string(ic.physical_gestures ? "true" : "false") + ",";
+    j += "\"physical_ads\":" + std::string(ic.physical_ads ? "true" : "false") + ",";
+    j += "\"hand_aim_placement\":" + std::string(ic.hand_aim_placement ? "true" : "false") + ",";
     j += "\"decouple_hand_from_camera\":" + std::string(vc.decouple_hand_from_camera ? "true" : "false") + ",";
     j += "\"lock_right_stick_pitch\":" + std::string(vc.lock_right_stick_pitch ? "true" : "false") + ",";
     j += "\"lumen_preset\":\"" + std::string(rig::to_string(lc.preset)) + "\",";

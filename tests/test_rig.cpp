@@ -8,6 +8,8 @@
 #include "../src/rig/attachment.hpp"
 #include "../src/rig/calibration.hpp"
 #include "../src/rig/ik.hpp"
+#include "../src/rig/body_slots.hpp"
+#include "../src/rig/input_router.hpp"
 #include "../src/rig/virtual_hmd.hpp"
 #include "../src/rig/lumen_vr.hpp"
 
@@ -758,7 +760,14 @@ static void test_virtual_hmd_presets() {
         rig::VirtualPosePreset::ChestSocket,
         rig::VirtualPosePreset::ShoulderStow,
         rig::VirtualPosePreset::WaveDemo,
+        rig::VirtualPosePreset::HipRight,
+        rig::VirtualPosePreset::HipLeft,
+        rig::VirtualPosePreset::ChestLeft,
+        rig::VirtualPosePreset::TempleRight,
+        rig::VirtualPosePreset::WristLeft,
     };
+    rig::BodySlotTracker bt;
+    rig::BodySlotsConfig bcfg;
     for (rig::VirtualPosePreset p : all) {
         rig::VirtualHmdConfig cfg;
         cfg.active = true;
@@ -769,6 +778,16 @@ static void test_virtual_hmd_presets() {
         CHECK(s.hands[1].valid && finite_vec(s.hands[1].pos) && finite_q(s.hands[1].rot));
         if (p == rig::VirtualPosePreset::ShoulderStow) {
             CHECK(rig::is_in_shoulder_stow_zone(s.hmd, s.hands[1].pos));
+        } else if (p == rig::VirtualPosePreset::HipRight) {
+            CHECK(bt.classify_hand(Side::Right, s.hmd, s.hands, false, Vec3{}, rig::BodyZone::None, bcfg) == rig::BodyZone::HipRight);
+        } else if (p == rig::VirtualPosePreset::HipLeft) {
+            CHECK(bt.classify_hand(Side::Left, s.hmd, s.hands, false, Vec3{}, rig::BodyZone::None, bcfg) == rig::BodyZone::HipLeft);
+        } else if (p == rig::VirtualPosePreset::ChestLeft) {
+            CHECK(bt.classify_hand(Side::Right, s.hmd, s.hands, false, Vec3{}, rig::BodyZone::None, bcfg) == rig::BodyZone::ChestLeft);
+        } else if (p == rig::VirtualPosePreset::TempleRight) {
+            CHECK(bt.classify_hand(Side::Right, s.hmd, s.hands, false, Vec3{}, rig::BodyZone::None, bcfg) == rig::BodyZone::TempleRight);
+        } else if (p == rig::VirtualPosePreset::WristLeft) {
+            CHECK(bt.classify_hand(Side::Right, s.hmd, s.hands, false, Vec3{}, rig::BodyZone::None, bcfg) == rig::BodyZone::WristLeft);
         }
     }
     rig::VirtualHmdConfig wave;
@@ -780,6 +799,11 @@ static void test_virtual_hmd_presets() {
     CHECK(distance(w0.hands[1].pos, w1.hands[1].pos) > 5.0);
     CHECK(rig::parse_virtual_preset("shoulder_stow") == rig::VirtualPosePreset::ShoulderStow);
     CHECK(rig::parse_virtual_preset("wave_demo") == rig::VirtualPosePreset::WaveDemo);
+    CHECK(rig::parse_virtual_preset("hip_right") == rig::VirtualPosePreset::HipRight);
+    CHECK(rig::parse_virtual_preset("hip_left") == rig::VirtualPosePreset::HipLeft);
+    CHECK(rig::parse_virtual_preset("chest_left") == rig::VirtualPosePreset::ChestLeft);
+    CHECK(rig::parse_virtual_preset("temple_right") == rig::VirtualPosePreset::TempleRight);
+    CHECK(rig::parse_virtual_preset("wrist_left") == rig::VirtualPosePreset::WristLeft);
     const auto nan_s = rig::sample_virtual_rig(Vec3{NAN, 0.0, 0.0}, cam_rot, wave, 0.0);
     CHECK(!nan_s.hmd.valid);
 }
@@ -825,6 +849,366 @@ static void test_lumen_vr_presets() {
     CHECK(ult.refl_max_roughness_clamp < bal.refl_max_roughness_clamp);
 }
 
+static bool has_cmd(const rig::RouterOutput& o, rig::CommandKind k, int arg = -999) {
+    for (const auto& c : o.commands) {
+        if (c.kind == k && (arg == -999 || c.arg == arg)) return true;
+    }
+    return false;
+}
+
+static void test_body_slots_all_8_zones() {
+    rig::BodySlotTracker t;
+    rig::BodySlotsConfig cfg;
+    const HandPose hmd = make_hand(Vec3{0.0, 0.0, 170.0}, Rot{0.0, 0.0, 0.0});
+    HandPose hands[2]{make_hand(Vec3{40.0, -25.0, 140.0}, Rot{}), make_hand(Vec3{40.0, 25.0, 140.0}, Rot{})};
+
+    // Neutral space -> None.
+    CHECK(t.classify_hand(Side::Right, hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::None);
+
+    // All 8 zones.
+    hands[1] = make_hand(Vec3{-18.0, 22.0, 176.0}, Rot{});
+    CHECK(t.classify_hand(Side::Right, hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::BackRight);
+    hands[0] = make_hand(Vec3{-18.0, -22.0, 176.0}, Rot{});
+    CHECK(t.classify_hand(Side::Left, hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::BackLeft);
+    hands[1] = make_hand(Vec3{-2.0, 24.0, 104.0}, Rot{});
+    CHECK(t.classify_hand(Side::Right, hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::HipRight);
+    hands[0] = make_hand(Vec3{-2.0, -24.0, 104.0}, Rot{});
+    CHECK(t.classify_hand(Side::Left, hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::HipLeft);
+    hands[1] = make_hand(Vec3{14.0, 0.0, 136.0}, Rot{});
+    CHECK(t.classify_hand(Side::Right, hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::ChestCenter);
+    hands[1] = make_hand(Vec3{10.0, -20.0, 148.0}, Rot{});
+    CHECK(t.classify_hand(Side::Right, hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::ChestLeft);
+    hands[1] = make_hand(Vec3{2.0, 17.0, 171.0}, Rot{});
+    CHECK(t.classify_hand(Side::Right, hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::TempleRight);
+    hands[0] = make_hand(Vec3{32.0, -14.0, 150.0}, Rot{0.0, 0.0, 0.0});
+    hands[1] = make_hand(Vec3{24.0, -14.0, 150.0}, Rot{}); // 8 cm behind L hand
+    CHECK(t.classify_hand(Side::Right, hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::WristLeft);
+
+    // Live chest socket world pos override.
+    hands[1] = make_hand(Vec3{50.0, 50.0, 140.0}, Rot{});
+    CHECK(t.classify_hand(Side::Right, hmd, hands, true, Vec3{52.0, 50.0, 140.0}, rig::BodyZone::None, cfg) == rig::BodyZone::ChestCenter);
+
+    // Exit hysteresis keeps HipRight until past radius + 4 cm.
+    hands[1] = make_hand(Vec3{-2.0, 24.0 + 24.0, 104.0}, Rot{});
+    CHECK(t.classify_hand(Side::Right, hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::None);
+    CHECK(t.classify_hand(Side::Right, hmd, hands, false, Vec3{}, rig::BodyZone::HipRight, cfg) == rig::BodyZone::HipRight);
+
+    // Left-handed mirror swaps lateral Y signs and wrist hand.
+    rig::BodySlotsConfig lh;
+    lh.left_handed = true;
+    hands[0] = make_hand(Vec3{-2.0, -24.0, 104.0}, Rot{}); // physically left -> mirrored HipRight
+    CHECK(t.classify_hand(Side::Left, hmd, hands, false, Vec3{}, rig::BodyZone::None, lh) == rig::BodyZone::HipRight);
+    hands[1] = make_hand(Vec3{32.0, 14.0, 150.0}, Rot{0.0, 0.0, 0.0});
+    hands[0] = make_hand(Vec3{24.0, 14.0, 150.0}, Rot{});
+    CHECK(t.classify_hand(Side::Left, hmd, hands, false, Vec3{}, rig::BodyZone::None, lh) == rig::BodyZone::WristLeft);
+
+    // Yaw invariance (turned 90 deg -> right is -X, forward is +Y).
+    const HandPose hmd_y = make_hand(Vec3{0.0, 0.0, 170.0}, Rot{25.0, 90.0, 0.0});
+    hands[1] = make_hand(Vec3{-24.0, -2.0, 104.0}, Rot{});
+    CHECK(t.classify_hand(Side::Right, hmd_y, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::HipRight);
+
+    // Invalid/NaN rejection + distinct zone enter haptics.
+    HandPose bad_hmd;
+    CHECK(t.classify_hand(Side::Right, bad_hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::None);
+    hands[1] = make_hand(Vec3{NAN, 0.0, 170.0}, Rot{});
+    CHECK(t.classify_hand(Side::Right, hmd, hands, false, Vec3{}, rig::BodyZone::None, cfg) == rig::BodyZone::None);
+    CHECK(rig::zone_enter_haptic(rig::BodyZone::ChestCenter).amplitude > 0.0);
+    CHECK(rig::zone_enter_haptic(rig::BodyZone::None).amplitude == 0.0);
+}
+
+static void test_body_slots_gestures() {
+    rig::BodySlotTracker t;
+    rig::BodySlotsConfig cfg;
+    rig::BodySlotSampleInput in;
+    in.hmd = make_hand(Vec3{0.0, 0.0, 170.0}, Rot{});
+    in.hands[0] = make_hand(Vec3{40.0, -22.0, 140.0}, Rot{});
+    in.hands[1] = make_hand(Vec3{35.0, 22.0, 140.0}, Rot{});
+    in.dt_s = 0.01;
+    t.update(in, cfg);
+
+    // Fast empty grip swing triggers melee once then respects cooldown.
+    in.grip[1] = true;
+    bool fired_melee = false;
+    for (int i = 0; i < 6; ++i) {
+        in.hands[1].pos.x += 5.0; // 500 cm/s
+        const auto f = t.update(in, cfg);
+        if (f.melee_swing[1]) fired_melee = true;
+    }
+    CHECK(fired_melee);
+    in.hands[1].pos.x += 5.0;
+    CHECK(!t.update(in, cfg).melee_swing[1]); // cooldown active
+
+    // Fast carrying release triggers throw_release.
+    t.reset();
+    in.carrying = true;
+    in.grip[1] = true;
+    in.hands[1].pos = Vec3{30.0, 20.0, 140.0};
+    t.update(in, cfg);
+    for (int i = 0; i < 4; ++i) {
+        in.hands[1].pos.x += 4.5;
+        t.update(in, cfg);
+    }
+    in.grip[1] = false;
+    in.hands[1].pos.x += 4.5;
+    CHECK(t.update(in, cfg).throw_release[1]);
+
+    // Teleport spike (>1500 cm/s) resets smoothed speed to 0.
+    in.hands[1].pos.x += 100.0;
+    CHECK(t.update(in, cfg).hand_speed_cm_s[1] < 1.0);
+
+    // Physical raise-to-eye ADS box + hysteresis.
+    t.reset();
+    in.carrying = false;
+    in.grip[1] = false;
+    in.has_equipped_weapon = true;
+    in.hands[1].pos = Vec3{24.0, 4.0, 168.0};
+    CHECK(t.update(in, cfg).raise_ads_active);
+    in.hands[1].pos = Vec3{24.0, 26.0, 170.0}; // inside +4 cm exit hysteresis
+    CHECK(t.update(in, cfg).raise_ads_active);
+    in.hands[1].pos = Vec3{24.0, 35.0, 170.0}; // outside hysteresis
+    CHECK(!t.update(in, cfg).raise_ads_active);
+}
+
+static void test_input_router_context_passthrough() {
+    rig::InputRouter r;
+    rig::BodySlotFrame body;
+    rig::ControllerSnapshot ctrl;
+    ctrl.grip[0] = true; ctrl.trigger[1] = true; ctrl.a[0] = true; ctrl.b[0] = true;
+    ctrl.stick_x[1] = 1.0;
+
+    rig::WorldInputState ws;
+    ws.menu_or_radial_open = true;
+    const auto menu_out = r.tick(ctrl, ws, body, 0.011);
+    CHECK(menu_out.context == rig::InputContext::MenuOrRadial);
+    CHECK(menu_out.bridge.passthrough_all);
+    CHECK(!menu_out.bridge.suppress_raw_x);
+    CHECK(menu_out.commands.empty());
+
+    ws.menu_or_radial_open = false;
+    ws.in_vehicle = true;
+    const auto veh_out = r.tick(ctrl, ws, body, 0.011);
+    CHECK(veh_out.context == rig::InputContext::VehicleOrMount);
+    CHECK(veh_out.bridge.passthrough_all);
+    CHECK(!veh_out.bridge.suppress_right_stick_x);
+    CHECK(veh_out.commands.empty());
+}
+
+static void test_input_router_diegetic_slots() {
+    rig::InputRouter r;
+    rig::WorldInputState ws;
+    rig::BodySlotFrame body;
+    rig::ControllerSnapshot ctrl;
+
+    // BackRight grip -> HolsterTogglePrimary; closer prop yields to GrabPress.
+    body.zone[1] = rig::BodyZone::BackRight;
+    ctrl.grip[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::HolsterTogglePrimary));
+    ctrl.grip[1] = false;
+    r.tick(ctrl, ws, body, 0.011);
+    ws.has_closer_prop[1] = true;
+    ctrl.grip[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::GrabPress));
+    ctrl.grip[1] = false;
+    ws.has_closer_prop[1] = false;
+    r.tick(ctrl, ws, body, 0.011);
+
+    // BackLeft -> UnstowToHands if stowing else HolsterSlot(1).
+    body.zone[1] = rig::BodyZone::BackLeft;
+    ws.is_stowing = true;
+    ctrl.grip[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::UnstowToHands));
+    ctrl.grip[1] = false;
+    ws.is_stowing = false;
+    r.tick(ctrl, ws, body, 0.011);
+    ctrl.grip[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::HolsterSlot, 1));
+    ctrl.grip[1] = false;
+    r.tick(ctrl, ws, body, 0.011);
+
+    // HipRight -> HolsterSlot(2) on grip, HolsterNext on trigger.
+    body.zone[1] = rig::BodyZone::HipRight;
+    ctrl.grip[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::HolsterSlot, 2));
+    ctrl.grip[1] = false;
+    ctrl.trigger[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::HolsterNext));
+    ctrl.trigger[1] = false;
+    r.tick(ctrl, ws, body, 0.011);
+
+    // HipLeft -> ballistic trigger=Reload, non-ballistic trigger=ActionBarNext.
+    body.zone[1] = rig::BodyZone::HipLeft;
+    ws.equipped_is_ballistic = true;
+    ctrl.trigger[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::Reload));
+    ctrl.trigger[1] = false;
+    ws.equipped_is_ballistic = false;
+    r.tick(ctrl, ws, body, 0.011);
+    ctrl.trigger[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::ActionBarNext));
+    ctrl.trigger[1] = false;
+    r.tick(ctrl, ws, body, 0.011);
+
+    // ChestCenter grip -> ChestCablePull; ChestLeft double-tap grip -> CassetteNext.
+    body.zone[1] = rig::BodyZone::ChestCenter;
+    ctrl.grip[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::ChestCablePull));
+    ctrl.grip[1] = false;
+    r.tick(ctrl, ws, body, 0.011);
+    body.zone[1] = rig::BodyZone::ChestLeft;
+    ctrl.grip[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::CassettePlayPause));
+    ctrl.grip[1] = false;
+    r.tick(ctrl, ws, body, 0.10);
+    ctrl.grip[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.05), rig::CommandKind::CassetteNext));
+    ctrl.grip[1] = false;
+    ctrl.trigger[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::EquipmentInteract));
+    ctrl.trigger[1] = false;
+    r.tick(ctrl, ws, body, 0.011);
+
+    // TempleRight -> ZoomToggle; WristLeft -> OpenWristRadial.
+    body.zone[1] = rig::BodyZone::TempleRight;
+    ctrl.trigger[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::ZoomToggle));
+    ctrl.trigger[1] = false;
+    r.tick(ctrl, ws, body, 0.011);
+    body.zone[1] = rig::BodyZone::WristLeft;
+    ctrl.trigger[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::OpenWristRadial));
+}
+
+static void test_input_router_shift_chords() {
+    rig::InputRouter r;
+    rig::WorldInputState ws;
+    rig::BodySlotFrame body;
+    rig::ControllerSnapshot ctrl;
+
+    // Enter Shift via empty-hand Left Grip in neutral space.
+    ctrl.grip[0] = true;
+    auto o = r.tick(ctrl, ws, body, 0.011);
+    CHECK(o.shift_active);
+    CHECK(o.bridge.suppress_raw_x && o.bridge.suppress_raw_a_right &&
+          o.bridge.suppress_raw_b_right && o.bridge.suppress_right_stick_x &&
+          o.bridge.suppress_stick_clicks);
+
+    ctrl.trigger[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::Reload));
+    ctrl.trigger[1] = false; ctrl.trigger[0] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::SwitchAmmoOrMode));
+    ctrl.trigger[0] = false; ctrl.a[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::InspectStart));
+    ctrl.a[1] = false;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::InspectRelease));
+
+    ws.has_equipped_weapon = true;
+    ctrl.b[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::DropHeldItem));
+    ctrl.b[1] = false; ws.has_equipped_weapon = false;
+    r.tick(ctrl, ws, body, 0.011);
+    ctrl.b[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::UnHolster));
+    ctrl.b[1] = false;
+
+    ctrl.a[0] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::SwitchPreferredCable));
+    ctrl.a[0] = false;
+
+    // Shift+Y short tap -> BuildMenu; long hold -> PauseMenu.
+    ctrl.b[0] = true;
+    r.tick(ctrl, ws, body, 0.05);
+    ctrl.b[0] = false;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.05), rig::CommandKind::ToggleBuildMenu));
+    ctrl.b[0] = true;
+    r.tick(ctrl, ws, body, 0.05);
+    bool pause_fired = false;
+    for (int i = 0; i < 6; ++i) {
+        if (has_cmd(r.tick(ctrl, ws, body, 0.10), rig::CommandKind::TogglePauseMenu)) pause_fired = true;
+    }
+    CHECK(pause_fired);
+    ctrl.b[0] = false;
+
+    // Shift+R-Grip+Y -> TogglePoseableIk.
+    ctrl.grip[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::ToggleToolsMenu));
+    ctrl.b[0] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::TogglePoseableIk));
+    ctrl.b[0] = false; ctrl.grip[1] = false;
+
+    // Sticks: HolsterPrev/Next, ActionBarNext/Prev/Activate, Cassette, MeleeKick.
+    ctrl.stick_x[1] = 1.0; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::HolsterNext));
+    ctrl.stick_x[1] = -1.0; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::HolsterPrev));
+    ctrl.stick_x[1] = 0.0;
+    ctrl.stick_y[1] = 1.0; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::ActionBarNext));
+    ctrl.stick_y[1] = -1.0; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::ActionBarPrev));
+    ctrl.stick_y[1] = 0.0;
+    ctrl.stick_click[1] = true; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::ActionBarActivateCurrent));
+    ctrl.stick_click[1] = false;
+    ctrl.stick_x[0] = 1.0; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::CassetteNext));
+    ctrl.stick_x[0] = -1.0; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::CassettePrev));
+    ctrl.stick_x[0] = 0.0;
+    ctrl.stick_y[0] = 1.0; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::CassettePlayPause));
+    ctrl.stick_y[0] = -1.0; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::CassetteMute));
+    ctrl.stick_y[0] = 0.0;
+    ctrl.stick_click[0] = true; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::MeleeKickStart));
+    ctrl.stick_click[0] = false; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::MeleeKickRelease));
+}
+
+static void test_input_router_carrying_and_placement() {
+    rig::InputRouter r;
+    rig::BodySlotFrame body;
+    rig::ControllerSnapshot ctrl;
+    rig::WorldInputState ws;
+
+    // Carrying mode: rotate, precision placement, stow over shoulder.
+    ws.is_grabbing = true;
+    ws.can_stow_grabbed = true;
+    ctrl.grip[1] = true;
+    ctrl.stick_x[1] = 0.8;
+    auto co = r.tick(ctrl, ws, body, 0.011);
+    CHECK(co.context == rig::InputContext::Carrying);
+    CHECK(co.bridge.suppress_right_stick_x);
+    CHECK(has_cmd(co, rig::CommandKind::GrabRotateH));
+    ctrl.stick_x[1] = 0.0;
+    ctrl.a[0] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::TogglePrecisionPlacement));
+    ctrl.a[0] = false;
+    body.zone[1] = rig::BodyZone::BackRight;
+    ctrl.grip[1] = false;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::StowGrabbed));
+
+    // Placement mode: base + Shift chords.
+    r.reset();
+    ws = {};
+    body = {};
+    ws.placement_active = true;
+    ctrl = {};
+    ctrl.trigger[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementConfirm));
+    ctrl.trigger[1] = false; ctrl.b[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementCancel));
+    ctrl.b[1] = false; ctrl.a[0] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementCycleSnap));
+    ctrl.a[0] = false; ctrl.b[0] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementPieceRadial));
+    ctrl.b[0] = false; ctrl.stick_x[1] = 1.0;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementRotate));
+    ctrl.stick_x[1] = 0.0;
+
+    ctrl.grip[0] = true;
+    r.tick(ctrl, ws, body, 0.011);
+    ctrl.stick_x[1] = 1.0; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementNextPiece));
+    ctrl.stick_x[1] = -1.0; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementPrevPiece));
+    ctrl.stick_x[1] = 0.0;
+    ctrl.b[1] = true; CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementUndo));
+    ctrl.b[1] = false; ctrl.a[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementToggleStability));
+    ctrl.a[1] = false; ctrl.a[0] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementRemove));
+    ctrl.a[0] = false; ctrl.b[0] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementToggleRoom));
+}
+
 int main() {
     std::printf("test_rig\n");
     test_offset_roundtrip();
@@ -850,6 +1234,12 @@ int main() {
     test_shoulder_stow_zone();
     test_virtual_hmd_presets();
     test_lumen_vr_presets();
+    test_body_slots_all_8_zones();
+    test_body_slots_gestures();
+    test_input_router_context_passthrough();
+    test_input_router_diegetic_slots();
+    test_input_router_shift_chords();
+    test_input_router_carrying_and_placement();
     std::printf("%s  checks=%d  failed=%d\n", g_fails == 0 ? "PASS" : "FAIL", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

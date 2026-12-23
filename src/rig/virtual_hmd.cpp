@@ -17,6 +17,11 @@ const char* to_string(VirtualPosePreset p) {
         case VirtualPosePreset::ChestSocket:   return "chest_socket";
         case VirtualPosePreset::ShoulderStow:  return "shoulder_stow";
         case VirtualPosePreset::WaveDemo:      return "wave_demo";
+        case VirtualPosePreset::HipRight:      return "hip_right";
+        case VirtualPosePreset::HipLeft:       return "hip_left";
+        case VirtualPosePreset::ChestLeft:     return "chest_left";
+        case VirtualPosePreset::TempleRight:   return "temple_right";
+        case VirtualPosePreset::WristLeft:     return "wrist_left";
     }
     return "neutral";
 }
@@ -27,6 +32,11 @@ VirtualPosePreset parse_virtual_preset(std::string_view s) {
     if (s == "chest_socket" || s == "chest")      return VirtualPosePreset::ChestSocket;
     if (s == "shoulder_stow" || s == "stow")      return VirtualPosePreset::ShoulderStow;
     if (s == "wave_demo" || s == "wave")          return VirtualPosePreset::WaveDemo;
+    if (s == "hip_right")                         return VirtualPosePreset::HipRight;
+    if (s == "hip_left")                          return VirtualPosePreset::HipLeft;
+    if (s == "chest_left")                        return VirtualPosePreset::ChestLeft;
+    if (s == "temple_right" || s == "temple")     return VirtualPosePreset::TempleRight;
+    if (s == "wrist_left" || s == "wrist")        return VirtualPosePreset::WristLeft;
     return VirtualPosePreset::Neutral;
 }
 
@@ -97,6 +107,39 @@ VirtualRigSample sample_virtual_rig(const Vec3& cam_loc, const Rot& cam_rot,
             rot_l = Rot{20.0 * std::sin(t * 2.2), hmd_rot.yaw + 15.0 * std::cos(t * 1.6), 25.0 * std::sin(t * 1.6)};
             rot_r = Rot{20.0 * std::cos(t * 2.2), hmd_rot.yaw - 15.0 * std::sin(t * 1.6), -25.0 * std::cos(t * 1.6)};
             break;
+
+        case VirtualPosePreset::HipRight:
+            off_l = Vec3{38.0, -22.0, -25.0 + breathe};
+            off_r = Vec3{-2.0,  24.0, -66.0};
+            rot_r = Rot{-55.0, hmd_rot.yaw, 0.0};
+            break;
+
+        case VirtualPosePreset::HipLeft:
+            off_l = Vec3{-2.0, -24.0, -66.0};
+            off_r = Vec3{38.0,  22.0, -25.0 + breathe};
+            rot_l = Rot{-55.0, hmd_rot.yaw, 0.0};
+            break;
+
+        case VirtualPosePreset::ChestLeft:
+            off_l = Vec3{38.0, -22.0, -25.0 + breathe};
+            off_r = Vec3{10.0, -20.0, -22.0};
+            rot_r = Rot{-15.0, hmd_rot.yaw - 55.0, 0.0};
+            break;
+
+        case VirtualPosePreset::TempleRight:
+            off_l = Vec3{38.0, -22.0, -25.0 + breathe};
+            off_r = Vec3{2.0,   17.0,   1.0};
+            rot_r = Rot{25.0, hmd_rot.yaw + 35.0, 0.0};
+            break;
+
+        case VirtualPosePreset::WristLeft: {
+            off_l = Vec3{32.0, -14.0, -20.0};
+            rot_l = Rot{10.0, hmd_rot.yaw + 45.0, 45.0};
+            const Vec3 fwd_l = q_forward(q_from_rot(Rot{10.0, 45.0, 45.0}));
+            off_r = off_l - fwd_l * 8.0;
+            rot_r = Rot{-10.0, hmd_rot.yaw - 35.0, 0.0};
+            break;
+        }
     }
 
     const Vec3 pos_l = cam_loc + q_rotate(body_q, off_l);

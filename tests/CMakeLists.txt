@@ -29,6 +29,8 @@ set(CVR_P2_SOURCES
     "${CVR_SRC}/rig/calibration.cpp"
     "${CVR_SRC}/rig/aim.cpp"
     "${CVR_SRC}/rig/ik.cpp"
+    "${CVR_SRC}/rig/body_slots.cpp"
+    "${CVR_SRC}/rig/input_router.cpp"
     "${CVR_SRC}/rig/virtual_hmd.cpp"
     "${CVR_SRC}/rig/lumen_vr.cpp")
 
