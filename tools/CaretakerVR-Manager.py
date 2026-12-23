@@ -1,4 +1,4 @@
-"""CaretakerVR Studio v0.5.0 -- consolidated zero-GUI VR runtime & Virtual Design Studio."""
+"""CaretakerVR Studio v0.5.1 -- consolidated zero-GUI VR runtime & Virtual Design Studio."""
 import ctypes
 import json
 import os
@@ -103,7 +103,7 @@ def http_post(path: str, body: str = "", timeout: float = 1.5):
 class CaretakerManager(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("CaretakerVR Studio v0.5.0 -- Consolidated VR Runtime")
+        self.title("CaretakerVR Studio v0.5.1 -- Consolidated VR Runtime")
         self.geometry("1020x740")
         self.configure(bg="#11151c")
 
@@ -165,7 +165,7 @@ class CaretakerManager(tk.Tk):
     def _build_ui(self):
         top = ttk.Frame(self, padding=(14, 10))
         top.pack(fill="x")
-        ttk.Label(top, text="CaretakerVR Studio v0.5.0", style="Header.TLabel").pack(side="left")
+        ttk.Label(top, text="CaretakerVR Studio v0.5.1", style="Header.TLabel").pack(side="left")
 
         self.badge_var = tk.StringVar(value="WAITING FOR GAME")
         self.badge_lbl = tk.Label(

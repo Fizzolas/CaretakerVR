@@ -107,7 +107,7 @@ TelemetryModule::TelemetryModule(UevrHost& host, ArmsModule& arms, InteractionMo
                                  const char* version, uint16_t port)
     : host_(host), arms_(arms), interact_(interact), lumen_vr_(lumen_vr),
       probe_(probe), sdk_dump_(sdk_dump), bridge_(bridge), config_(config),
-      version_(version ? version : "0.4.0"), port_(port) {}
+      version_(version ? version : "0.5.1"), port_(port) {}
 
 TelemetryModule::~TelemetryModule() {
     stop();

@@ -65,6 +65,7 @@ void InteractionModule::release_trigger_action(int i) {
     hold_part_id_[i] = 0;
     hold_elapsed_s_[i] = 0.0;
     hold_required_s_[i] = 0.0;
+    interact_one_triggered_[i] = false;
 }
 
 void InteractionModule::restore_pointer() {
@@ -97,6 +98,10 @@ void InteractionModule::reset() {
     last_shift_active_ = false;
     last_zones_[0] = last_zones_[1] = rig::BodyZone::None;
     last_command_ = "none";
+    grab_rot_offset_ = {};
+    grab_dist_offset_cm_ = 12.0;
+    was_grabbing_ = false;
+    interact_one_triggered_[0] = interact_one_triggered_[1] = false;
     if (bridge_ != nullptr) bridge_->set_flags(0);
 }
 
@@ -286,11 +291,15 @@ void InteractionModule::handle_trigger_press(int i, bool is_holding) {
     }
 
     // 6. Direct PlayerController + VoyageCharacterInputControlsComponent interact fallback.
-    if (f.active && f.in_reach) {
+    //    Only hijack when unarmed so holding a weapon/tool always fires/uses on Trigger.
+    const bool has_equipped = (host_.active_equipped_actor() != nullptr);
+    if (!has_equipped && f.active && f.in_reach) {
         host_.begin_player_interaction(hit_actor, hit_comp);
         host_.invoke_input_action(L"OnInteractOneStarted");
         held_target_comp_[i] = hit_comp;
         trig_act_[i] = TriggerAction::DirectInteract;
+        interact_one_triggered_[i] = false;
+        hold_elapsed_s_[i] = 0.0;
         host_.haptic(s, 0.30, 0.05);
         return;
     }
@@ -386,22 +395,34 @@ void InteractionModule::tick(float dt) {
         }
 
         const bool is_holding = (model_.held_actor() != 0 || host_.is_game_grabbing());
+        if (!is_holding && was_grabbing_) {
+            grab_rot_offset_ = {};
+            grab_dist_offset_cm_ = 12.0;
+        }
+        was_grabbing_ = is_holding;
         const bool has_eq = (host_.active_equipped_actor() != nullptr);
 
         rig::WorldInputState ws;
-        ws.menu_or_radial_open   = host_.is_menu_or_radial_open();
-        ws.in_vehicle            = host_.in_vehicle();
-        ws.placement_active      = host_.is_placement_active();
-        ws.is_grabbing           = is_holding;
-        ws.can_stow_grabbed      = host_.can_stow_grabbed();
-        ws.is_stowing            = host_.is_stowing();
-        ws.has_equipped_weapon   = has_eq;
-        ws.equipped_is_ballistic = host_.is_equipped_ballistic();
-        ws.ready_to_connect      = (model_.state() == State::ReadyToConnect);
+        ws.menu_or_radial_open     = host_.is_menu_or_radial_open();
+        ws.in_vehicle              = host_.in_vehicle();
+        ws.placement_active        = host_.is_placement_active();
+        ws.is_grabbing             = is_holding;
+        ws.can_stow_grabbed        = host_.can_stow_grabbed();
+        ws.is_stowing              = host_.is_stowing();
+        ws.has_equipped_weapon     = has_eq;
+        ws.equipped_is_ballistic   = host_.is_equipped_ballistic();
+        ws.ready_to_connect        = (model_.state() == State::ReadyToConnect);
+        ws.widget_hovered          = host_.is_widget_hovered();
+        ws.has_camera_widget_focus = host_.has_camera_widget_focus();
+        ws.on_ladder               = host_.is_using_ladder();
+        ws.is_swimming             = host_.is_swimming();
+        ws.focusing_companion      = host_.is_focusing_companion(Side::Left) || host_.is_focusing_companion(Side::Right);
+        ws.focusing_cable          = host_.is_focusing_cable(Side::Left) || host_.is_focusing_cable(Side::Right);
         for (int i = 0; i < 2; ++i) {
             const Side s = (i == 0) ? Side::Left : Side::Right;
             const FocusInfo& f = model_.focus(s);
             ws.has_closer_prop[i] = f.active && f.in_reach && f.distance_m < 0.30;
+            ws.has_grabbable_focus[i] = f.active && f.in_reach && f.mass_kg > 0.0;
         }
 
         rig::BodySlotsConfig bcfg;
@@ -459,7 +480,7 @@ void InteractionModule::tick(float dt) {
             host_.steer_placement_aim(cfg_.left_handed ? Side::Left : Side::Right);
         }
 
-        // Advance active hold-to-interact prompt on InteractiveObjectComponent.
+        // Advance active hold-to-interact prompt on InteractiveObjectComponent & DirectInteract.
         for (int i = 0; i < 2; ++i) {
             const Side s = (i == 0) ? Side::Left : Side::Right;
             if (trig_act_[i] == TriggerAction::InteractiveHold && trig_held[i]) {
@@ -475,6 +496,13 @@ void InteractionModule::tick(float dt) {
                 } else {
                     const double pct = hold_required_s_[i] > 0.01 ? (hold_elapsed_s_[i] / hold_required_s_[i]) : 1.0;
                     host_.haptic(s, 0.12 + 0.25 * pct, 0.02);
+                }
+            } else if (trig_act_[i] == TriggerAction::DirectInteract && trig_held[i]) {
+                hold_elapsed_s_[i] += step_dt;
+                host_.invoke_input_action(L"OnInteractOneOngoing");
+                if (!interact_one_triggered_[i] && hold_elapsed_s_[i] >= 0.50) {
+                    host_.invoke_input_action(L"OnInteractOneTrigger");
+                    interact_one_triggered_[i] = true;
                 }
             }
         }
@@ -521,15 +549,19 @@ void InteractionModule::tick(float dt) {
                     break;
                 }
                 case rig::CommandKind::GrabRotateH:
+                    grab_rot_offset_.yaw += cmd.value * 140.0 * step_dt;
                     host_.invoke_grab_rotate(cmd.value, 0.0);
                     break;
                 case rig::CommandKind::GrabRotateV:
+                    grab_rot_offset_.pitch = mathx::clampd(grab_rot_offset_.pitch + cmd.value * 100.0 * step_dt, -75.0, 75.0);
                     host_.invoke_grab_rotate(0.0, cmd.value);
                     break;
                 case rig::CommandKind::GrabSlackInc:
+                    grab_dist_offset_cm_ = mathx::clampd(grab_dist_offset_cm_ + 40.0 * step_dt, 6.0, 95.0);
                     host_.invoke_grab_slack(true);
                     break;
                 case rig::CommandKind::GrabSlackDec:
+                    grab_dist_offset_cm_ = mathx::clampd(grab_dist_offset_cm_ - 40.0 * step_dt, 6.0, 95.0);
                     host_.invoke_grab_slack(false);
                     break;
                 case rig::CommandKind::TogglePrecisionPlacement:
@@ -547,11 +579,25 @@ void InteractionModule::tick(float dt) {
                     release_trigger_action(ci);
                     break;
                 case rig::CommandKind::InteractTwoStart:
-                    host_.invoke_interact_two(true, cmd.side);
+                    host_.invoke_interact_two_phase(0, cmd.side);
                     host_.haptic(cmd.side, 0.30, 0.05);
                     break;
+                case rig::CommandKind::InteractTwoOngoing:
+                    host_.invoke_interact_two_phase(1, cmd.side);
+                    break;
+                case rig::CommandKind::InteractTwoTrigger:
+                    host_.invoke_interact_two_phase(2, cmd.side);
+                    host_.haptic(cmd.side, 0.45, 0.07);
+                    break;
                 case rig::CommandKind::InteractTwoComplete:
-                    host_.invoke_interact_two(false, cmd.side);
+                    host_.invoke_interact_two_phase(3, cmd.side);
+                    break;
+                case rig::CommandKind::InteractTwoCancel:
+                    host_.invoke_interact_two_phase(4, cmd.side);
+                    break;
+                case rig::CommandKind::LootAllOrInteractThree:
+                    host_.invoke_loot_all();
+                    host_.haptic(cmd.side, 0.38, 0.06);
                     break;
                 case rig::CommandKind::HolsterSlot:
                     host_.invoke_holster_slot(cmd.arg);
@@ -597,6 +643,14 @@ void InteractionModule::tick(float dt) {
                     host_.try_switch_preferred_cable();
                     host_.haptic(cmd.side, 0.28, 0.04);
                     break;
+                case rig::CommandKind::CableMountToggle:
+                    host_.invoke_cable_mount_toggle(cmd.side);
+                    host_.haptic(cmd.side, 0.34, 0.06);
+                    break;
+                case rig::CommandKind::EquipmentCableToggle:
+                    host_.invoke_equipment_cable_toggle();
+                    host_.haptic(cmd.side, 0.30, 0.05);
+                    break;
                 case rig::CommandKind::EquipmentInteract:
                     host_.invoke_equipment_interact();
                     host_.haptic(cmd.side, 0.30, 0.05);
@@ -641,6 +695,10 @@ void InteractionModule::tick(float dt) {
                     host_.invoke_zoom_toggle();
                     host_.haptic(cmd.side, 0.22, 0.03);
                     break;
+                case rig::CommandKind::ToggleCameraView:
+                    host_.invoke_toggle_camera_view();
+                    host_.haptic(cmd.side, 0.26, 0.04);
+                    break;
                 case rig::CommandKind::MeleeKickStart:
                     host_.invoke_melee_kick(true);
                     host_.haptic(cmd.side, 0.45, 0.08);
@@ -652,8 +710,13 @@ void InteractionModule::tick(float dt) {
                     host_.invoke_drop();
                     host_.haptic(cmd.side, 0.32, 0.05);
                     break;
+                case rig::CommandKind::DropStowed:
+                    host_.invoke_drop_stowed();
+                    host_.haptic(cmd.side, 0.40, 0.07);
+                    break;
                 case rig::CommandKind::ThrowItem:
                     host_.invoke_throw_item();
+                    host_.haptic(cmd.side, 0.38, 0.06);
                     break;
                 case rig::CommandKind::CameraReset:
                     host_.invoke_camera_reset();
@@ -673,6 +736,36 @@ void InteractionModule::tick(float dt) {
                     break;
                 case rig::CommandKind::TogglePauseMenu:
                     host_.invoke_controller_menu(L"PauseMenu");
+                    break;
+                case rig::CommandKind::OpenMacroRadial:
+                    host_.invoke_macro_radial();
+                    host_.haptic(cmd.side, 0.32, 0.05);
+                    break;
+                case rig::CommandKind::OpenTrackingMenu:
+                    host_.invoke_controller_menu(L"TrackingMenu");
+                    host_.haptic(cmd.side, 0.24, 0.04);
+                    break;
+                case rig::CommandKind::OpenEquipmentMenu:
+                    host_.invoke_controller_menu(L"EquipmentMenu");
+                    host_.haptic(cmd.side, 0.28, 0.05);
+                    break;
+                case rig::CommandKind::OpenCompanionRadial:
+                    host_.invoke_companion_radial(cmd.side);
+                    host_.haptic(cmd.side, 0.28, 0.05);
+                    break;
+                case rig::CommandKind::WidgetScroll:
+                    host_.invoke_widget_scroll(cmd.value);
+                    break;
+                case rig::CommandKind::WidgetSecondaryClick:
+                    host_.invoke_widget_secondary_click();
+                    host_.haptic(cmd.side, 0.26, 0.04);
+                    break;
+                case rig::CommandKind::ReleaseWidgetFocus:
+                    host_.invoke_release_widget_focus();
+                    break;
+                case rig::CommandKind::ExitLadder:
+                    host_.invoke_exit_ladder();
+                    host_.haptic(cmd.side, 0.30, 0.05);
                     break;
                 case rig::CommandKind::PlacementConfirm:
                     host_.invoke_placement_action(0);
@@ -791,8 +884,9 @@ void InteractionModule::post_tick() {
             else if (model_.gripping(Side::Right) && !model_.gripping(Side::Left)) grab_side = Side::Right;
             const HandPose h = host_.hand(grab_side);
             if (!h.valid) return;
-            const Vec3 palm_pos = h.pos + mathx::q_rotate(h.rot, Vec3{12.0, 0.0, 0.0});
-            host_.steer_grab_handle(palm_pos, UevrHost::hand_rotator(h));
+            const Vec3 palm_pos = h.pos + mathx::q_rotate(h.rot, Vec3{grab_dist_offset_cm_, 0.0, 0.0});
+            const Rot  hold_rot = mathx::q_to_rot(mathx::q_mul(h.rot, mathx::q_from_rot(grab_rot_offset_)));
+            host_.steer_grab_handle(palm_pos, hold_rot);
         } catch (...) {
         }
     });

@@ -21,7 +21,7 @@ param(
     [string]$Action = 'status',
     [string]$Profile = 'VoyageSteam-Win64-Shipping',
     [string]$UevrDir = 'C:\UEVR-fork',
-    [string]$Version = '0.5.0',
+    [string]$Version = '0.5.1',
     [switch]$ForceInject
 )
 

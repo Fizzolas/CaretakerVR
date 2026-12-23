@@ -53,7 +53,11 @@ const char* to_string(CommandKind k) {
         case CommandKind::TriggerPress:             return "trigger_press";
         case CommandKind::TriggerRelease:           return "trigger_release";
         case CommandKind::InteractTwoStart:         return "interact_two_start";
+        case CommandKind::InteractTwoOngoing:       return "interact_two_ongoing";
+        case CommandKind::InteractTwoTrigger:       return "interact_two_trigger";
         case CommandKind::InteractTwoComplete:      return "interact_two_complete";
+        case CommandKind::InteractTwoCancel:        return "interact_two_cancel";
+        case CommandKind::LootAllOrInteractThree:   return "loot_all_or_interact_three";
         case CommandKind::HolsterSlot:              return "holster_slot";
         case CommandKind::HolsterTogglePrimary:     return "holster_toggle_primary";
         case CommandKind::HolsterNext:              return "holster_next";
@@ -65,6 +69,8 @@ const char* to_string(CommandKind k) {
         case CommandKind::ActionBarActivateCurrent: return "action_bar_activate_current";
         case CommandKind::ChestCablePull:           return "chest_cable_pull";
         case CommandKind::SwitchPreferredCable:     return "switch_preferred_cable";
+        case CommandKind::CableMountToggle:         return "cable_mount_toggle";
+        case CommandKind::EquipmentCableToggle:     return "equipment_cable_toggle";
         case CommandKind::EquipmentInteract:        return "equipment_interact";
         case CommandKind::CassettePlayPause:        return "cassette_play_pause";
         case CommandKind::CassetteNext:             return "cassette_next";
@@ -77,9 +83,11 @@ const char* to_string(CommandKind k) {
         case CommandKind::AdsStart:                 return "ads_start";
         case CommandKind::AdsRelease:               return "ads_release";
         case CommandKind::ZoomToggle:               return "zoom_toggle";
+        case CommandKind::ToggleCameraView:         return "toggle_camera_view";
         case CommandKind::MeleeKickStart:           return "melee_kick_start";
         case CommandKind::MeleeKickRelease:         return "melee_kick_release";
         case CommandKind::DropHeldItem:             return "drop_held_item";
+        case CommandKind::DropStowed:               return "drop_stowed";
         case CommandKind::ThrowItem:                return "throw_item";
         case CommandKind::CameraReset:              return "camera_reset";
         case CommandKind::ToggleCentralMenu:        return "toggle_central_menu";
@@ -87,6 +95,14 @@ const char* to_string(CommandKind k) {
         case CommandKind::ToggleToolsMenu:          return "toggle_tools_menu";
         case CommandKind::TogglePauseMenu:          return "toggle_pause_menu";
         case CommandKind::OpenWristRadial:          return "open_wrist_radial";
+        case CommandKind::OpenMacroRadial:          return "open_macro_radial";
+        case CommandKind::OpenTrackingMenu:         return "open_tracking_menu";
+        case CommandKind::OpenEquipmentMenu:        return "open_equipment_menu";
+        case CommandKind::OpenCompanionRadial:      return "open_companion_radial";
+        case CommandKind::WidgetScroll:             return "widget_scroll";
+        case CommandKind::WidgetSecondaryClick:     return "widget_secondary_click";
+        case CommandKind::ReleaseWidgetFocus:       return "release_widget_focus";
+        case CommandKind::ExitLadder:               return "exit_ladder";
         case CommandKind::PlacementConfirm:         return "placement_confirm";
         case CommandKind::PlacementCancel:          return "placement_cancel";
         case CommandKind::PlacementRotate:          return "placement_rotate";
@@ -135,6 +151,21 @@ void InputRouter::reset() {
     shift_y_held_ = false;
     shift_y_long_fired_ = false;
     shift_y_hold_s_ = 0.0;
+    shift_rb_held_ = false;
+    shift_rb_long_fired_ = false;
+    shift_rb_hold_s_ = 0.0;
+    shift_rb_has_weapon_ = false;
+    shift_rgrip_held_ = false;
+    shift_rgrip_long_fired_ = false;
+    shift_rgrip_hold_s_ = 0.0;
+    shift_lx_held_ = false;
+    shift_lx_long_fired_ = false;
+    shift_lx_hold_s_ = 0.0;
+    shift_lx_cable_ = false;
+    chest_left_trig_held_ = false;
+    chest_left_trig_long_fired_ = false;
+    chest_left_trig_hold_s_ = 0.0;
+    chest_left_trig_side_ = Side::Right;
     back_right_hold_active_ = false;
     back_right_long_fired_ = false;
     back_right_hold_s_ = 0.0;
@@ -143,6 +174,8 @@ void InputRouter::reset() {
     last_chest_left_grip_s_ = -10.0;
     inspect_held_ = false;
     interact_two_held_ = false;
+    interact_two_triggered_ = false;
+    interact_two_hold_s_ = 0.0;
     ads_held_ = false;
     melee_held_ = false;
     melee_auto_release_s_ = 0.0;
@@ -158,8 +191,10 @@ void InputRouter::release_active_holds(std::vector<InputCommand>& cmds, Side dom
         inspect_held_ = false;
     }
     if (interact_two_held_) {
-        emit(cmds, CommandKind::InteractTwoComplete, Side::Left);
+        emit(cmds, CommandKind::InteractTwoCancel, Side::Left);
         interact_two_held_ = false;
+        interact_two_triggered_ = false;
+        interact_two_hold_s_ = 0.0;
     }
     if (ads_held_) {
         emit(cmds, CommandKind::AdsRelease, dom);
@@ -170,11 +205,17 @@ void InputRouter::release_active_holds(std::vector<InputCommand>& cmds, Side dom
         melee_held_ = false;
         melee_auto_release_s_ = 0.0;
     }
-    shift_y_held_ = false;
-    shift_y_long_fired_ = false;
+    shift_y_held_ = shift_y_long_fired_ = false;
     shift_y_hold_s_ = 0.0;
-    back_right_hold_active_ = false;
-    back_right_long_fired_ = false;
+    shift_rb_held_ = shift_rb_long_fired_ = false;
+    shift_rb_hold_s_ = 0.0;
+    shift_rgrip_held_ = shift_rgrip_long_fired_ = false;
+    shift_rgrip_hold_s_ = 0.0;
+    shift_lx_held_ = shift_lx_long_fired_ = false;
+    shift_lx_hold_s_ = 0.0;
+    chest_left_trig_held_ = chest_left_trig_long_fired_ = false;
+    chest_left_trig_hold_s_ = 0.0;
+    back_right_hold_active_ = back_right_long_fired_ = false;
     back_right_hold_s_ = 0.0;
 }
 
@@ -225,7 +266,6 @@ RouterOutput InputRouter::tick(const ControllerSnapshot& ctrl, const WorldInputS
             stick_y_edge_[1].reset();
         }
         out.bridge.passthrough_all = true;
-        // Keep emergency debug toggle reachable.
         if (ctrl.grip[0] && ctrl.grip[1] && b_rise[0]) {
             emit(out.commands, CommandKind::TogglePoseableIk, Side::Left);
         }
@@ -251,30 +291,50 @@ RouterOutput InputRouter::tick(const ControllerSnapshot& ctrl, const WorldInputS
         }
     }
 
-    // Latch shift modifier strictly when off-hand grip starts empty-handed in neutral space.
+    // Latch Shift strictly when off-hand Grip starts empty-handed in neutral space
+    // with NO grabbable focus on that hand and NOT on a ladder.
     if (grip_rise[off] && cfg.shift_chords &&
         (ctx == InputContext::Gameplay || ctx == InputContext::Placement) &&
-        !world.is_grabbing &&
+        !world.is_grabbing && !world.on_ladder &&
         (!cfg.diegetic_slots || body.zone[off] == BodyZone::None) &&
-        !world.has_closer_prop[off]) {
+        !world.has_closer_prop[off] && !world.has_grabbable_focus[off]) {
         grip_started_as_shift_ = true;
     }
-    if (!ctrl.grip[off] || world.is_grabbing) {
+    if (!ctrl.grip[off] || world.is_grabbing || world.on_ladder) {
         grip_started_as_shift_ = false;
     }
     const bool shift_active = cfg.shift_chords &&
                               (ctx == InputContext::Gameplay || ctx == InputContext::Placement) &&
-                              !world.is_grabbing && ctrl.grip[off] && grip_started_as_shift_;
+                              !world.is_grabbing && !world.on_ladder &&
+                              ctrl.grip[off] && grip_started_as_shift_;
     out.shift_active = shift_active;
 
-    // If Shift releases while Shift+Y was held before long press, emit BuildMenu on tap release.
-    if (shift_y_held_ && !shift_active && !ctrl.b[0]) {
-        if (!shift_y_long_fired_) {
-            emit(out.commands, CommandKind::ToggleBuildMenu, Side::Left);
+    // Flush tap-only Shift holds if Shift ends before long press fires.
+    if (!shift_active) {
+        if (shift_y_held_) {
+            if (!shift_y_long_fired_) emit(out.commands, CommandKind::ToggleBuildMenu, Side::Left);
+            shift_y_held_ = shift_y_long_fired_ = false;
+            shift_y_hold_s_ = 0.0;
         }
-        shift_y_held_ = false;
-        shift_y_long_fired_ = false;
-        shift_y_hold_s_ = 0.0;
+        if (shift_rb_held_) {
+            if (!shift_rb_long_fired_) {
+                emit(out.commands, shift_rb_has_weapon_ ? CommandKind::DropHeldItem : CommandKind::UnHolster, dom_side);
+            }
+            shift_rb_held_ = shift_rb_long_fired_ = false;
+            shift_rb_hold_s_ = 0.0;
+        }
+        if (shift_rgrip_held_) {
+            if (!shift_rgrip_long_fired_) emit(out.commands, CommandKind::ToggleToolsMenu, dom_side);
+            shift_rgrip_held_ = shift_rgrip_long_fired_ = false;
+            shift_rgrip_hold_s_ = 0.0;
+        }
+        if (shift_lx_held_) {
+            if (!shift_lx_long_fired_) {
+                emit(out.commands, shift_lx_cable_ ? CommandKind::EquipmentCableToggle : CommandKind::SwitchPreferredCable, Side::Left);
+            }
+            shift_lx_held_ = shift_lx_long_fired_ = false;
+            shift_lx_hold_s_ = 0.0;
+        }
     }
 
     // ------------------------------------------------------------------ Placement Context
@@ -315,7 +375,7 @@ RouterOutput InputRouter::tick(const ControllerSnapshot& ctrl, const WorldInputS
         if (stick_rot) {
             out.bridge.suppress_right_stick_x = true;
             if (ctrl.grip[off] && !grip_carrying_[off]) {
-                if (ctrl.stick_y[1] > 0.35)      emit(out.commands, CommandKind::GrabSlackInc, off_side, 1, ctrl.stick_y[1]);
+                if (ctrl.stick_y[1] > 0.35)       emit(out.commands, CommandKind::GrabSlackInc, off_side, 1, ctrl.stick_y[1]);
                 else if (ctrl.stick_y[1] < -0.35) emit(out.commands, CommandKind::GrabSlackDec, off_side, -1, ctrl.stick_y[1]);
             } else {
                 if (std::fabs(ctrl.stick_x[1]) > 0.35) emit(out.commands, CommandKind::GrabRotateH, Side::Right, 0, ctrl.stick_x[1]);
@@ -370,8 +430,21 @@ RouterOutput InputRouter::tick(const ControllerSnapshot& ctrl, const WorldInputS
         out.bridge.suppress_right_stick_x = true;
         out.bridge.suppress_stick_clicks = true;
 
-        if (trig_rise[dom]) emit(out.commands, CommandKind::Reload, dom_side);
-        if (trig_rise[off]) emit(out.commands, CommandKind::SwitchAmmoOrMode, off_side);
+        // Dom trigger: Reload if ballistic/unarmed, ThrowItem if non-ballistic equipped tool/weapon.
+        if (trig_rise[dom]) {
+            if (world.has_equipped_weapon && !world.equipped_is_ballistic) {
+                emit(out.commands, CommandKind::ThrowItem, dom_side);
+            } else {
+                emit(out.commands, CommandKind::Reload, dom_side);
+            }
+        }
+        if (trig_rise[off]) {
+            if (world.has_equipped_weapon && world.focusing_cable) {
+                emit(out.commands, CommandKind::EquipmentCableToggle, off_side);
+            } else {
+                emit(out.commands, CommandKind::SwitchAmmoOrMode, off_side);
+            }
+        }
 
         if (a_rise[1]) {
             emit(out.commands, CommandKind::InspectStart, dom_side);
@@ -381,15 +454,58 @@ RouterOutput InputRouter::tick(const ControllerSnapshot& ctrl, const WorldInputS
             emit(out.commands, CommandKind::InspectRelease, dom_side);
             inspect_held_ = false;
         }
-        if (b_rise[1]) {
-            emit(out.commands, world.has_equipped_weapon ? CommandKind::DropHeldItem : CommandKind::UnHolster, dom_side);
-        }
-        if (a_rise[0]) emit(out.commands, CommandKind::SwitchPreferredCable, Side::Left);
 
+        // Right B: short tap -> DropHeldItem / UnHolster; long hold -> DropStowed.
+        if (b_rise[1]) {
+            shift_rb_held_ = true;
+            shift_rb_long_fired_ = false;
+            shift_rb_hold_s_ = 0.0;
+            shift_rb_has_weapon_ = world.has_equipped_weapon;
+        }
+        if (shift_rb_held_ && ctrl.b[1]) {
+            shift_rb_hold_s_ += dt;
+            if (!shift_rb_long_fired_ && shift_rb_hold_s_ >= cfg.long_press_s) {
+                emit(out.commands, CommandKind::DropStowed, dom_side);
+                shift_rb_long_fired_ = true;
+            }
+        }
+        if (b_fall[1] && shift_rb_held_) {
+            if (!shift_rb_long_fired_) {
+                emit(out.commands, shift_rb_has_weapon_ ? CommandKind::DropHeldItem : CommandKind::UnHolster, dom_side);
+            }
+            shift_rb_held_ = shift_rb_long_fired_ = false;
+            shift_rb_hold_s_ = 0.0;
+        }
+
+        // Left X: short tap -> SwitchPreferredCable / EquipmentCableToggle; long hold -> LootAllOrInteractThree.
+        if (a_rise[0]) {
+            shift_lx_held_ = true;
+            shift_lx_long_fired_ = false;
+            shift_lx_hold_s_ = 0.0;
+            shift_lx_cable_ = world.focusing_cable;
+        }
+        if (shift_lx_held_ && ctrl.a[0]) {
+            shift_lx_hold_s_ += dt;
+            if (!shift_lx_long_fired_ && shift_lx_hold_s_ >= cfg.long_press_s) {
+                emit(out.commands, CommandKind::LootAllOrInteractThree, Side::Left);
+                shift_lx_long_fired_ = true;
+            }
+        }
+        if (a_fall[0] && shift_lx_held_) {
+            if (!shift_lx_long_fired_) {
+                emit(out.commands, shift_lx_cable_ ? CommandKind::EquipmentCableToggle : CommandKind::SwitchPreferredCable, Side::Left);
+            }
+            shift_lx_held_ = shift_lx_long_fired_ = false;
+            shift_lx_hold_s_ = 0.0;
+        }
+
+        // Left Y: with dom grip -> TogglePoseableIk; short tap -> BuildMenu; long hold -> PauseMenu.
         if (b_rise[0] && ctrl.grip[dom]) {
             emit(out.commands, CommandKind::TogglePoseableIk, Side::Left);
             shift_y_held_ = false;
             shift_y_long_fired_ = true;
+            shift_rgrip_held_ = false;
+            shift_rgrip_long_fired_ = true;
         } else if (b_rise[0]) {
             shift_y_held_ = true;
             shift_y_long_fired_ = false;
@@ -403,16 +519,28 @@ RouterOutput InputRouter::tick(const ControllerSnapshot& ctrl, const WorldInputS
             }
         }
         if (b_fall[0] && shift_y_held_) {
-            if (!shift_y_long_fired_) {
-                emit(out.commands, CommandKind::ToggleBuildMenu, Side::Left);
-            }
-            shift_y_held_ = false;
-            shift_y_long_fired_ = false;
+            if (!shift_y_long_fired_) emit(out.commands, CommandKind::ToggleBuildMenu, Side::Left);
+            shift_y_held_ = shift_y_long_fired_ = false;
             shift_y_hold_s_ = 0.0;
         }
 
+        // Right Grip (while Shift held, !ctrl.b[0]): short tap -> ToolsMenu; long hold -> OpenMacroRadial.
         if (grip_rise[dom] && !ctrl.b[0]) {
-            emit(out.commands, CommandKind::ToggleToolsMenu, dom_side);
+            shift_rgrip_held_ = true;
+            shift_rgrip_long_fired_ = false;
+            shift_rgrip_hold_s_ = 0.0;
+        }
+        if (shift_rgrip_held_ && ctrl.grip[dom] && !ctrl.b[0]) {
+            shift_rgrip_hold_s_ += dt;
+            if (!shift_rgrip_long_fired_ && shift_rgrip_hold_s_ >= cfg.long_press_s) {
+                emit(out.commands, CommandKind::OpenMacroRadial, dom_side);
+                shift_rgrip_long_fired_ = true;
+            }
+        }
+        if (grip_fall[dom] && shift_rgrip_held_) {
+            if (!shift_rgrip_long_fired_) emit(out.commands, CommandKind::ToggleToolsMenu, dom_side);
+            shift_rgrip_held_ = shift_rgrip_long_fired_ = false;
+            shift_rgrip_hold_s_ = 0.0;
         }
 
         const int rx = stick_x_edge_[1].update(ctrl.stick_x[1], cfg.stick_edge_threshold, cfg.stick_repeat_s, dt);
@@ -451,7 +579,6 @@ RouterOutput InputRouter::tick(const ControllerSnapshot& ctrl, const WorldInputS
     }
 
     // ------------------------------------------------------------------ Base Gameplay + Diegetic Slots
-    // Release any held inspect/melee if Shift ended while buttons remained down.
     if (a_fall[1] && inspect_held_) {
         emit(out.commands, CommandKind::InspectRelease, dom_side);
         inspect_held_ = false;
@@ -461,15 +588,63 @@ RouterOutput InputRouter::tick(const ControllerSnapshot& ctrl, const WorldInputS
         melee_held_ = false;
     }
 
+    // Ladder safety: B exits ladder cleanly; skip diegetic hijacks & grabs.
+    if (world.on_ladder) {
+        if (b_rise[1]) {
+            out.bridge.suppress_raw_b_right = true;
+            emit(out.commands, CommandKind::ExitLadder, Side::Right);
+        }
+        if (b_rise[0]) {
+            emit(out.commands, CommandKind::ToggleCentralMenu, Side::Left);
+            out.bridge.pulse_back_menu = true;
+        }
+        prev_context_ = ctx;
+        prev_ = ctrl;
+        return out;
+    }
+
+    // 3D world widget hovered: scroll, secondary click, release camera focus.
+    if (world.widget_hovered) {
+        if (std::fabs(ctrl.stick_y[1]) > 0.30) {
+            emit(out.commands, CommandKind::WidgetScroll, Side::Right, 0, ctrl.stick_y[1]);
+        }
+        if (world.has_camera_widget_focus && b_rise[1]) {
+            out.bridge.suppress_raw_b_right = true;
+            emit(out.commands, CommandKind::ReleaseWidgetFocus, Side::Right);
+        }
+    }
+
+    // Left X: widget secondary click / companion radial / cable mount / full InteractTwo lifecycle.
     out.bridge.suppress_raw_x = ctrl.a[0];
     if (a_rise[0]) {
-        emit(out.commands, CommandKind::InteractTwoStart, Side::Left);
-        interact_two_held_ = true;
+        if (world.widget_hovered) {
+            emit(out.commands, CommandKind::WidgetSecondaryClick, Side::Left);
+        } else if (world.focusing_companion) {
+            emit(out.commands, CommandKind::OpenCompanionRadial, Side::Left);
+        } else if (world.focusing_cable) {
+            emit(out.commands, CommandKind::CableMountToggle, Side::Left);
+        } else {
+            emit(out.commands, CommandKind::InteractTwoStart, Side::Left);
+            interact_two_held_ = true;
+            interact_two_triggered_ = false;
+            interact_two_hold_s_ = 0.0;
+        }
+    }
+    if (interact_two_held_ && ctrl.a[0]) {
+        interact_two_hold_s_ += dt;
+        emit(out.commands, CommandKind::InteractTwoOngoing, Side::Left, 0, interact_two_hold_s_);
+        if (!interact_two_triggered_ && interact_two_hold_s_ >= cfg.interact_hold_s) {
+            emit(out.commands, CommandKind::InteractTwoTrigger, Side::Left);
+            interact_two_triggered_ = true;
+        }
     }
     if (a_fall[0] && interact_two_held_) {
         emit(out.commands, CommandKind::InteractTwoComplete, Side::Left);
         interact_two_held_ = false;
+        interact_two_triggered_ = false;
+        interact_two_hold_s_ = 0.0;
     }
+
     if (b_rise[0]) {
         emit(out.commands, CommandKind::ToggleCentralMenu, Side::Left);
         out.bridge.pulse_back_menu = true;
@@ -488,9 +663,26 @@ RouterOutput InputRouter::tick(const ControllerSnapshot& ctrl, const WorldInputS
                 back_right_long_fired_ = true;
             }
         } else {
-            back_right_hold_active_ = false;
-            back_right_long_fired_ = false;
+            back_right_hold_active_ = back_right_long_fired_ = false;
             back_right_hold_s_ = 0.0;
+        }
+    }
+
+    // Update ChestLeft trigger hold (short tap -> EquipmentInteract; long hold -> OpenEquipmentMenu).
+    if (chest_left_trig_held_) {
+        const int ci = (chest_left_trig_side_ == Side::Left) ? 0 : 1;
+        if (ctrl.trigger[ci]) {
+            chest_left_trig_hold_s_ += dt;
+            if (!chest_left_trig_long_fired_ && chest_left_trig_hold_s_ >= cfg.long_press_s) {
+                emit(out.commands, CommandKind::OpenEquipmentMenu, chest_left_trig_side_);
+                chest_left_trig_long_fired_ = true;
+            }
+        } else {
+            if (!chest_left_trig_long_fired_) {
+                emit(out.commands, CommandKind::EquipmentInteract, chest_left_trig_side_);
+            }
+            chest_left_trig_held_ = chest_left_trig_long_fired_ = false;
+            chest_left_trig_hold_s_ = 0.0;
         }
     }
 
@@ -530,12 +722,22 @@ RouterOutput InputRouter::tick(const ControllerSnapshot& ctrl, const WorldInputS
                     last_chest_left_grip_s_ = clock_s_;
                 }
                 consumed = true;
+            } else if (z == BodyZone::TempleRight) {
+                emit(out.commands, CommandKind::ToggleCameraView, s);
+                consumed = true;
+            } else if (z == BodyZone::WristLeft) {
+                emit(out.commands, CommandKind::OpenTrackingMenu, s);
+                consumed = true;
             }
 
             if (consumed) {
                 grip_consumed_by_zone_[i] = true;
             } else {
-                emit(out.commands, CommandKind::GrabPress, s);
+                // Only emit GrabPress if not reserved as off-hand Shift modifier in empty space.
+                const bool is_shift_latch = (i == off && grip_started_as_shift_);
+                if (!is_shift_latch) {
+                    emit(out.commands, CommandKind::GrabPress, s);
+                }
             }
         }
 
@@ -561,7 +763,10 @@ RouterOutput InputRouter::tick(const ControllerSnapshot& ctrl, const WorldInputS
                 }
                 consumed = true;
             } else if (z == BodyZone::ChestLeft) {
-                emit(out.commands, CommandKind::EquipmentInteract, s);
+                chest_left_trig_held_ = true;
+                chest_left_trig_long_fired_ = false;
+                chest_left_trig_hold_s_ = 0.0;
+                chest_left_trig_side_ = s;
                 consumed = true;
             } else if (z == BodyZone::TempleRight) {
                 emit(out.commands, CommandKind::ZoomToggle, s);

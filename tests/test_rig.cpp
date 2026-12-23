@@ -1063,9 +1063,9 @@ static void test_input_router_diegetic_slots() {
     CHECK(has_cmd(r.tick(ctrl, ws, body, 0.05), rig::CommandKind::CassetteNext));
     ctrl.grip[1] = false;
     ctrl.trigger[1] = true;
-    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::EquipmentInteract));
-    ctrl.trigger[1] = false;
     r.tick(ctrl, ws, body, 0.011);
+    ctrl.trigger[1] = false;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::EquipmentInteract));
 
     // TempleRight -> ZoomToggle; WristLeft -> OpenWristRadial.
     body.zone[1] = rig::BodyZone::TempleRight;
@@ -1103,16 +1103,19 @@ static void test_input_router_shift_chords() {
 
     ws.has_equipped_weapon = true;
     ctrl.b[1] = true;
-    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::DropHeldItem));
-    ctrl.b[1] = false; ws.has_equipped_weapon = false;
     r.tick(ctrl, ws, body, 0.011);
-    ctrl.b[1] = true;
-    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::UnHolster));
     ctrl.b[1] = false;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::DropHeldItem));
+    ws.has_equipped_weapon = false;
+    ctrl.b[1] = true;
+    r.tick(ctrl, ws, body, 0.011);
+    ctrl.b[1] = false;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::UnHolster));
 
     ctrl.a[0] = true;
-    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::SwitchPreferredCable));
+    r.tick(ctrl, ws, body, 0.011);
     ctrl.a[0] = false;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::SwitchPreferredCable));
 
     // Shift+Y short tap -> BuildMenu; long hold -> PauseMenu.
     ctrl.b[0] = true;
@@ -1128,9 +1131,13 @@ static void test_input_router_shift_chords() {
     CHECK(pause_fired);
     ctrl.b[0] = false;
 
-    // Shift+R-Grip+Y -> TogglePoseableIk.
+    // Shift+R-Grip tap -> ToggleToolsMenu; Shift+R-Grip+Y -> TogglePoseableIk.
     ctrl.grip[1] = true;
+    r.tick(ctrl, ws, body, 0.011);
+    ctrl.grip[1] = false;
     CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::ToggleToolsMenu));
+    ctrl.grip[1] = true;
+    r.tick(ctrl, ws, body, 0.011);
     ctrl.b[0] = true;
     CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::TogglePoseableIk));
     ctrl.b[0] = false; ctrl.grip[1] = false;
@@ -1209,6 +1216,231 @@ static void test_input_router_carrying_and_placement() {
     CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::PlacementToggleRoom));
 }
 
+static void test_input_router_v051_principles() {
+    rig::InputRouter r;
+    rig::BodySlotFrame body;
+    rig::ControllerSnapshot ctrl;
+    rig::WorldInputState ws;
+
+    // 1. Left-hand grab with grabbable focus emits GrabPress, NOT Shift.
+    ws.has_grabbable_focus[0] = true;
+    ctrl.grip[0] = true;
+    auto o = r.tick(ctrl, ws, body, 0.011);
+    CHECK(!o.shift_active);
+    CHECK(has_cmd(o, rig::CommandKind::GrabPress));
+    ctrl.grip[0] = false;
+    ws.has_grabbable_focus[0] = false;
+    r.tick(ctrl, ws, body, 0.011);
+
+    // 2. Full InteractTwo lifecycle: Start -> Ongoing -> Trigger (0.50s) -> Complete.
+    ctrl.a[0] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.05), rig::CommandKind::InteractTwoStart));
+    bool saw_ongoing = false, saw_trigger = false;
+    for (int i = 0; i < 12; ++i) {
+        auto step = r.tick(ctrl, ws, body, 0.05);
+        if (has_cmd(step, rig::CommandKind::InteractTwoOngoing)) saw_ongoing = true;
+        if (has_cmd(step, rig::CommandKind::InteractTwoTrigger)) saw_trigger = true;
+    }
+    CHECK(saw_ongoing && saw_trigger);
+    ctrl.a[0] = false;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.05), rig::CommandKind::InteractTwoComplete));
+
+    // Context interrupt cancels active InteractTwo cleanly.
+    ctrl.a[0] = true;
+    r.tick(ctrl, ws, body, 0.05);
+    ws.menu_or_radial_open = true;
+    auto interrupt = r.tick(ctrl, ws, body, 0.05);
+    CHECK(interrupt.bridge.passthrough_all);
+    CHECK(has_cmd(interrupt, rig::CommandKind::InteractTwoCancel));
+    ws.menu_or_radial_open = false;
+    ctrl.a[0] = false;
+    r.tick(ctrl, ws, body, 0.05);
+
+    // 3. Shift chords: non-ballistic armed R-Trigger -> ThrowItem; ballistic -> Reload.
+    ctrl.grip[0] = true;
+    r.tick(ctrl, ws, body, 0.011);
+    ws.has_equipped_weapon = true;
+    ws.equipped_is_ballistic = false;
+    ctrl.trigger[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::ThrowItem));
+    ctrl.trigger[1] = false;
+    ws.equipped_is_ballistic = true;
+    r.tick(ctrl, ws, body, 0.011);
+    ctrl.trigger[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::Reload));
+    ctrl.trigger[1] = false;
+
+    // Shift + R-B long hold -> DropStowed.
+    ctrl.b[1] = true;
+    r.tick(ctrl, ws, body, 0.05);
+    bool drop_stowed = false;
+    for (int i = 0; i < 6; ++i) {
+        if (has_cmd(r.tick(ctrl, ws, body, 0.10), rig::CommandKind::DropStowed)) drop_stowed = true;
+    }
+    CHECK(drop_stowed);
+    ctrl.b[1] = false;
+
+    // Shift + R-Grip long hold -> OpenMacroRadial.
+    ctrl.grip[1] = true;
+    r.tick(ctrl, ws, body, 0.05);
+    bool macro_radial = false;
+    for (int i = 0; i < 6; ++i) {
+        if (has_cmd(r.tick(ctrl, ws, body, 0.10), rig::CommandKind::OpenMacroRadial)) macro_radial = true;
+    }
+    CHECK(macro_radial);
+    ctrl.grip[1] = false;
+
+    // Shift + Left X long hold -> LootAllOrInteractThree.
+    ctrl.a[0] = true;
+    r.tick(ctrl, ws, body, 0.05);
+    bool loot_all = false;
+    for (int i = 0; i < 6; ++i) {
+        if (has_cmd(r.tick(ctrl, ws, body, 0.10), rig::CommandKind::LootAllOrInteractThree)) loot_all = true;
+    }
+    CHECK(loot_all);
+    ctrl.a[0] = false;
+    ctrl.grip[0] = false;
+    r.tick(ctrl, ws, body, 0.05);
+
+    // 4. Body-slot expansions: WristLeft Grip -> TrackingMenu; ChestLeft Trig hold -> EquipmentMenu; TempleRight Grip -> ToggleCameraView.
+    body.zone[1] = rig::BodyZone::WristLeft;
+    ctrl.grip[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::OpenTrackingMenu));
+    ctrl.grip[1] = false;
+    body.zone[1] = rig::BodyZone::TempleRight;
+    r.tick(ctrl, ws, body, 0.011);
+    ctrl.grip[1] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::ToggleCameraView));
+    ctrl.grip[1] = false;
+    body.zone[1] = rig::BodyZone::ChestLeft;
+    r.tick(ctrl, ws, body, 0.011);
+    ctrl.trigger[1] = true;
+    r.tick(ctrl, ws, body, 0.05);
+    bool eq_menu = false;
+    for (int i = 0; i < 6; ++i) {
+        if (has_cmd(r.tick(ctrl, ws, body, 0.10), rig::CommandKind::OpenEquipmentMenu)) eq_menu = true;
+    }
+    CHECK(eq_menu);
+    ctrl.trigger[1] = false;
+    body.zone[1] = rig::BodyZone::None;
+    r.tick(ctrl, ws, body, 0.05);
+
+    // 5. 3D Widget hovered -> Scroll, SecondaryClick, ReleaseWidgetFocus.
+    ws.widget_hovered = true;
+    ws.has_camera_widget_focus = true;
+    ctrl.stick_y[1] = 0.8;
+    ctrl.a[0] = true;
+    ctrl.b[1] = true;
+    auto wo = r.tick(ctrl, ws, body, 0.011);
+    CHECK(has_cmd(wo, rig::CommandKind::WidgetScroll));
+    CHECK(has_cmd(wo, rig::CommandKind::WidgetSecondaryClick));
+    CHECK(has_cmd(wo, rig::CommandKind::ReleaseWidgetFocus));
+    ws.widget_hovered = false;
+    ws.has_camera_widget_focus = false;
+    ctrl = {};
+    r.tick(ctrl, ws, body, 0.011);
+
+    // 6. Ladder safety + Companion radial + Cable mount.
+    ws.on_ladder = true;
+    body.zone[1] = rig::BodyZone::HipRight;
+    ctrl.grip[1] = true;
+    ctrl.b[1] = true;
+    auto lo = r.tick(ctrl, ws, body, 0.011);
+    CHECK(!has_cmd(lo, rig::CommandKind::HolsterSlot));
+    CHECK(has_cmd(lo, rig::CommandKind::ExitLadder));
+    ws.on_ladder = false;
+    body.zone[1] = rig::BodyZone::None;
+    ctrl = {};
+    r.tick(ctrl, ws, body, 0.011);
+
+    ws.focusing_companion = true;
+    ctrl.a[0] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::OpenCompanionRadial));
+    ws.focusing_companion = false;
+    ctrl.a[0] = false;
+    r.tick(ctrl, ws, body, 0.011);
+
+    ws.focusing_cable = true;
+    ctrl.a[0] = true;
+    CHECK(has_cmd(r.tick(ctrl, ws, body, 0.011), rig::CommandKind::CableMountToggle));
+}
+
+static void test_input_router_fuzz_10k() {
+    uint32_t seed = 0xC0FFEE42u;
+    auto next_u = [&]() {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return seed;
+    };
+    auto next_b = [&](unsigned pct) { return (next_u() % 100u) < pct; };
+    auto next_axis = [&]() { return (static_cast<double>(next_u() % 2001u) - 1000.0) / 1000.0; };
+
+    rig::BodySlotTracker bt;
+    rig::InputRouter rt;
+    rig::BodySlotsConfig bcfg;
+    rig::InputRouterConfig rcfg;
+    const HandPose hmd = make_hand(Vec3{0.0, 0.0, 170.0}, Rot{0.0, 0.0, 0.0});
+    int passthrough_hits = 0;
+
+    for (int step = 0; step < 10000; ++step) {
+        rig::ControllerSnapshot ctrl;
+        for (int i = 0; i < 2; ++i) {
+            ctrl.grip[i]        = next_b(35);
+            ctrl.trigger[i]     = next_b(35);
+            ctrl.a[i]           = next_b(25);
+            ctrl.b[i]           = next_b(25);
+            ctrl.stick_click[i] = next_b(15);
+            ctrl.stick_x[i]     = next_axis();
+            ctrl.stick_y[i]     = next_axis();
+        }
+        rig::WorldInputState ws;
+        ws.menu_or_radial_open     = next_b(15);
+        ws.in_vehicle              = next_b(15);
+        ws.placement_active        = next_b(15);
+        ws.is_grabbing             = next_b(25);
+        ws.can_stow_grabbed        = next_b(50);
+        ws.is_stowing              = next_b(30);
+        ws.has_equipped_weapon     = next_b(50);
+        ws.equipped_is_ballistic   = ws.has_equipped_weapon && next_b(50);
+        ws.has_closer_prop[0]      = next_b(20);
+        ws.has_closer_prop[1]      = next_b(20);
+        ws.has_grabbable_focus[0]  = next_b(25);
+        ws.has_grabbable_focus[1]  = next_b(25);
+        ws.ready_to_connect        = next_b(20);
+        ws.widget_hovered          = next_b(15);
+        ws.has_camera_widget_focus = next_b(10);
+        ws.on_ladder               = next_b(10);
+        ws.is_swimming             = next_b(10);
+        ws.focusing_companion      = next_b(10);
+        ws.focusing_cable          = next_b(15);
+
+        rig::BodySlotSampleInput bin;
+        bin.hmd = hmd;
+        bin.hands[0] = make_hand(Vec3{next_axis() * 60.0, next_axis() * 50.0, 140.0 + next_axis() * 50.0}, Rot{});
+        bin.hands[1] = make_hand(Vec3{next_axis() * 60.0, next_axis() * 50.0, 140.0 + next_axis() * 50.0}, Rot{});
+        bin.grip[0] = ctrl.grip[0];
+        bin.grip[1] = ctrl.grip[1];
+        bin.carrying = ws.is_grabbing;
+        bin.has_equipped_weapon = ws.has_equipped_weapon;
+        bin.dt_s = 0.016;
+
+        const rig::BodySlotFrame bf = bt.update(bin, bcfg);
+        CHECK(std::isfinite(bf.hand_speed_cm_s[0]) && std::isfinite(bf.hand_speed_cm_s[1]));
+
+        const rig::RouterOutput ro = rt.tick(ctrl, ws, bf, 0.016, rcfg);
+        if (ws.menu_or_radial_open || ws.in_vehicle) {
+            CHECK(ro.bridge.passthrough_all);
+            CHECK(!ro.bridge.suppress_raw_x);
+            ++passthrough_hits;
+        }
+        for (const auto& c : ro.commands) {
+            CHECK(std::isfinite(c.value));
+        }
+    }
+    CHECK(passthrough_hits > 1000);
+}
+
 int main() {
     std::printf("test_rig\n");
     test_offset_roundtrip();
@@ -1240,6 +1472,8 @@ int main() {
     test_input_router_diegetic_slots();
     test_input_router_shift_chords();
     test_input_router_carrying_and_placement();
+    test_input_router_v051_principles();
+    test_input_router_fuzz_10k();
     std::printf("%s  checks=%d  failed=%d\n", g_fails == 0 ? "PASS" : "FAIL", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

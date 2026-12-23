@@ -123,6 +123,10 @@ private:
     int32_t hold_part_id_[2]{};
     double  hold_elapsed_s_[2]{};
     double  hold_required_s_[2]{};
+    bool    interact_one_triggered_[2]{};
+    Rot     grab_rot_offset_{};
+    double  grab_dist_offset_cm_{12.0};
+    bool    was_grabbing_{false};
     int     menu_pulse_ticks_{0};
     Side    active_pointer_hand_{Side::Right};
     Side    last_grab_side_{Side::Right};

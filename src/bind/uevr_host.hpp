@@ -131,10 +131,14 @@ public:
     bool         hand_near_body_socket(Side s, double radius_cm = 28.0) const;
     bool         body_socket_world_pos(Vec3& out) const;
     bool         is_using_ladder() const;
+    bool         is_swimming() const;
     bool         in_vehicle() const;
     bool         is_menu_or_radial_open() const;
+    bool         has_camera_widget_focus() const;
     bool         is_placement_active() const;
     bool         is_equipped_ballistic() const;
+    bool         is_focusing_companion(Side s) const;
+    bool         is_focusing_cable(Side s) const;
     bool         can_stow_grabbed() const;
     bool         is_stowing() const;
     bool         try_stow_grabbed();
@@ -164,6 +168,8 @@ public:
     bool invoke_action_bar_cycle(bool next);
     bool invoke_action_bar_activate_current();
     bool invoke_interact_two(bool started, Side s);
+    bool invoke_interact_two_phase(int phase, Side s); // 0=start,1=ongoing,2=trigger,3=complete,4=cancel
+    bool invoke_loot_all();
     bool invoke_reload();
     bool invoke_switch_ammo_or_mode();
     bool invoke_equipment_interact();
@@ -171,11 +177,21 @@ public:
     bool invoke_inspect(bool started);
     bool invoke_ads(bool started);
     bool invoke_zoom_toggle();
+    bool invoke_toggle_camera_view();
     bool invoke_drop();
+    bool invoke_drop_stowed();
     bool invoke_throw_item();
     bool invoke_camera_reset();
     bool invoke_cassette(int op); // 0=play/pause, 1=next, 2=prev, 3=mute
     bool invoke_controller_menu(std::wstring_view prop_name);
+    bool invoke_macro_radial();
+    bool invoke_companion_radial(Side s);
+    bool invoke_widget_scroll(double delta);
+    bool invoke_widget_secondary_click();
+    bool invoke_release_widget_focus();
+    bool invoke_exit_ladder();
+    bool invoke_cable_mount_toggle(Side s);
+    bool invoke_equipment_cable_toggle();
     bool invoke_grab_rotate(double h, double v);
     bool invoke_grab_slack(bool inc);
     bool invoke_grab_placement_toggle();
@@ -275,6 +291,7 @@ private:
     int  active_sim_hand_{1};
     bool prev_toggle_{false};
     bool logged_vr_enter_{false};
+    bool zoom_in_{false};
     int  vr_log_tick_{0};
 };
 

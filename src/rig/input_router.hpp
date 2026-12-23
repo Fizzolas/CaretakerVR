@@ -44,7 +44,14 @@ struct WorldInputState {
     bool has_equipped_weapon{false};
     bool equipped_is_ballistic{false};
     bool has_closer_prop[2]{false, false};
+    bool has_grabbable_focus[2]{false, false};
     bool ready_to_connect{false};
+    bool widget_hovered{false};
+    bool has_camera_widget_focus{false};
+    bool on_ladder{false};
+    bool is_swimming{false};
+    bool focusing_companion{false};
+    bool focusing_cable{false};
 };
 
 InputContext resolve_input_context(const WorldInputState& w);
@@ -59,6 +66,7 @@ struct InputRouterConfig {
     double stick_repeat_s{0.28};
     double long_press_s{0.45};
     double double_tap_s{0.40};
+    double interact_hold_s{0.50};
 };
 
 enum class CommandKind {
@@ -78,7 +86,11 @@ enum class CommandKind {
     TriggerPress,
     TriggerRelease,
     InteractTwoStart,
+    InteractTwoOngoing,
+    InteractTwoTrigger,
     InteractTwoComplete,
+    InteractTwoCancel,
+    LootAllOrInteractThree,
     HolsterSlot,
     HolsterTogglePrimary,
     HolsterNext,
@@ -90,6 +102,8 @@ enum class CommandKind {
     ActionBarActivateCurrent,
     ChestCablePull,
     SwitchPreferredCable,
+    CableMountToggle,
+    EquipmentCableToggle,
     EquipmentInteract,
     CassettePlayPause,
     CassetteNext,
@@ -102,9 +116,11 @@ enum class CommandKind {
     AdsStart,
     AdsRelease,
     ZoomToggle,
+    ToggleCameraView,
     MeleeKickStart,
     MeleeKickRelease,
     DropHeldItem,
+    DropStowed,
     ThrowItem,
     CameraReset,
     ToggleCentralMenu,
@@ -112,6 +128,14 @@ enum class CommandKind {
     ToggleToolsMenu,
     TogglePauseMenu,
     OpenWristRadial,
+    OpenMacroRadial,
+    OpenTrackingMenu,
+    OpenEquipmentMenu,
+    OpenCompanionRadial,
+    WidgetScroll,
+    WidgetSecondaryClick,
+    ReleaseWidgetFocus,
+    ExitLadder,
     PlacementConfirm,
     PlacementCancel,
     PlacementRotate,
@@ -181,6 +205,25 @@ private:
     bool   shift_y_long_fired_{false};
     double shift_y_hold_s_{0.0};
 
+    bool   shift_rb_held_{false};
+    bool   shift_rb_long_fired_{false};
+    double shift_rb_hold_s_{0.0};
+    bool   shift_rb_has_weapon_{false};
+
+    bool   shift_rgrip_held_{false};
+    bool   shift_rgrip_long_fired_{false};
+    double shift_rgrip_hold_s_{0.0};
+
+    bool   shift_lx_held_{false};
+    bool   shift_lx_long_fired_{false};
+    double shift_lx_hold_s_{0.0};
+    bool   shift_lx_cable_{false};
+
+    bool   chest_left_trig_held_{false};
+    bool   chest_left_trig_long_fired_{false};
+    double chest_left_trig_hold_s_{0.0};
+    Side   chest_left_trig_side_{Side::Right};
+
     bool   back_right_hold_active_{false};
     bool   back_right_long_fired_{false};
     double back_right_hold_s_{0.0};
@@ -191,6 +234,8 @@ private:
 
     bool   inspect_held_{false};
     bool   interact_two_held_{false};
+    bool   interact_two_triggered_{false};
+    double interact_two_hold_s_{0.0};
     bool   ads_held_{false};
     bool   melee_held_{false};
     double melee_auto_release_s_{0.0};

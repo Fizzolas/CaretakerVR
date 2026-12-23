@@ -18,12 +18,12 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(CaretakerVR
-    VERSION 0.5.0
+    VERSION 0.5.1
     DESCRIPTION "Swappable native-VR UEVR plugin for The Last Caretaker"
     LANGUAGES CXX)
 
 option(CVR_BUILD_TESTS "Build the headless test suites" OFF)
-set(CVR_VERSION "0.5.0" CACHE STRING "Version string compiled into the plugin")
+set(CVR_VERSION "0.5.1" CACHE STRING "Version string compiled into the plugin")
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(WARNING "CaretakerVR is x64 only; use -A x64 with the Visual Studio generator.")

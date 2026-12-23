@@ -870,6 +870,33 @@ bool UevrHost::is_using_ladder() const {
     return c && c.invoke() && c.get_b();
 }
 
+bool UevrHost::is_swimming() const {
+    if (!ue::alive(pawn_)) return false;
+    ue::Call c(pawn_, L"IsSwimming");
+    return c && c.invoke() && c.get_b();
+}
+
+bool UevrHost::has_camera_widget_focus() const {
+    if (!ue::alive(pc_)) return false;
+    ue::Call c(pc_, L"HasCameraWidgetFocus");
+    return c && c.invoke() && c.get_b();
+}
+
+bool UevrHost::is_focusing_companion(Side s) const {
+    ue::UObject* c = last_hit_component(s);
+    if (!ue::alive(c)) return false;
+    ue::UObject* owner = ue::component_owner(c);
+    return ue::alive(owner) && ue::is_a(owner, L"Class /Script/Voyage.VoyageCompanionCharacter");
+}
+
+bool UevrHost::is_focusing_cable(Side s) const {
+    ue::UObject* c = last_hit_component(s);
+    if (!ue::alive(c)) return false;
+    if (ue::is_a(c, L"Class /Script/Voyage.ModuleSocketComponent")) return true;
+    ue::UObject* owner = ue::component_owner(c);
+    return ue::alive(owner) && ue::is_a(owner, L"Class /Script/Voyage.ModulesConnectCable");
+}
+
 bool UevrHost::in_vehicle() const {
     if (!ue::alive(pawn_)) return false;
     if (ue::is_a(pawn_, L"Class /Script/Voyage.VoyageVehiclePawn") ||
@@ -1057,21 +1084,48 @@ bool UevrHost::invoke_action_bar_activate_current() {
 }
 
 bool UevrHost::invoke_interact_two(bool started, Side s) {
-    if (started) {
-        const HandPose aim = hand_aim(s);
-        const double w2m = world_to_meters_ > 1.0 ? world_to_meters_ : 100.0;
-        const TraceResult tr = trace_hand(s, 2.5);
-        ue::UObject* hit_comp = last_hit_component(s);
-        auto* hit_actor = tr.hit ? reinterpret_cast<ue::UObject*>(static_cast<uintptr_t>(tr.actor_id)) : nullptr;
-        const Vec3 hit_pt = tr.hit ? (aim.pos + q_forward(aim.rot) * (tr.distance_m * w2m)) : Vec3{};
-        if (tr.hit && ue::alive(hit_actor)) {
-            const InteractiveHit ih = find_interactive_on_hit(hit_actor, hit_comp, hit_pt);
-            if (ih.valid() && invoke_interactive_object(ih.comp, ih.part_id, 1)) return true;
+    return invoke_interact_two_phase(started ? 0 : 3, s);
+}
+
+bool UevrHost::invoke_interact_two_phase(int phase, Side s) {
+    switch (phase) {
+        case 0: { // Start
+            const HandPose aim = hand_aim(s);
+            const double w2m = world_to_meters_ > 1.0 ? world_to_meters_ : 100.0;
+            const TraceResult tr = trace_hand(s, 2.5);
+            ue::UObject* hit_comp = last_hit_component(s);
+            auto* hit_actor = tr.hit ? reinterpret_cast<ue::UObject*>(static_cast<uintptr_t>(tr.actor_id)) : nullptr;
+            const Vec3 hit_pt = tr.hit ? (aim.pos + q_forward(aim.rot) * (tr.distance_m * w2m)) : Vec3{};
+            if (tr.hit && ue::alive(hit_actor)) {
+                const InteractiveHit ih = find_interactive_on_hit(hit_actor, hit_comp, hit_pt);
+                if (ih.valid() && invoke_interactive_object(ih.comp, ih.part_id, 1)) return true;
+            }
+            if (has_pointer_hover() && begin_pointer_interact(1)) return true;
+            return invoke_input_action(L"OnInteractTwoStarted");
         }
-        if (has_pointer_hover() && begin_pointer_interact(1)) return true;
-        return invoke_input_action(L"OnInteractTwoStarted");
+        case 1: // Ongoing
+            return invoke_input_action(L"OnInteractTwoOngoing");
+        case 2: // Trigger
+            return invoke_input_action(L"OnInteractTwoTrigger");
+        case 3: // Complete
+            end_pointer_interact();
+            return invoke_input_action(L"OnInteractTwoCompleted");
+        case 4: // Cancel
+            end_pointer_interact();
+            return invoke_input_action(L"OnInteractTwoCancel");
+        default:
+            return false;
     }
-    return invoke_input_action(L"OnInteractTwoCompleted");
+}
+
+bool UevrHost::invoke_loot_all() {
+    if (ue::alive(pointer_)) {
+        if (ue::UObject* act = ue::read_object(pointer_, L"LootAllInputAction")) {
+            if (simulate_input_action(act, 1.0, 0.0, 0)) return true;
+        }
+        if (begin_pointer_interact(2)) return true;
+    }
+    return false;
 }
 
 bool UevrHost::invoke_reload() {
@@ -1158,8 +1212,25 @@ bool UevrHost::invoke_ads(bool started) {
 }
 
 bool UevrHost::invoke_zoom_toggle() {
+    zoom_in_ = !zoom_in_;
+    if (ue::alive(input_controls_)) {
+        if (ue::UObject* asset = ue::read_object(input_controls_, L"InputAsset")) {
+            if (ue::UObject* zact = ue::read_object(asset, L"ZoomAction")) {
+                if (simulate_input_action(zact, zoom_in_ ? 1.0 : -1.0, 0.0, 1)) return true;
+            }
+        }
+    }
+    return invoke_input_action(L"OnCameraPressedAction");
+}
+
+bool UevrHost::invoke_toggle_camera_view() {
     if (invoke_input_action(L"OnCameraPressedAction")) return true;
-    return invoke_input_action(L"OnCameraAction");
+    if (invoke_input_action(L"OnCameraAction")) return true;
+    if (ue::alive(pawn_)) {
+        ue::Call c(pawn_, L"ToggleThirdPerson");
+        if (c) return c.invoke();
+    }
+    return false;
 }
 
 bool UevrHost::invoke_drop() {
@@ -1173,6 +1244,14 @@ bool UevrHost::invoke_drop() {
         }
     }
     return false;
+}
+
+bool UevrHost::invoke_drop_stowed() {
+    if (!ue::alive(grabber_)) return false;
+    ue::Call c(grabber_, L"DropStowed");
+    const bool ok = c && c.invoke() && c.get_b();
+    cvr::log::info("[host] PhysicsGrabber.DropStowed() -> %s", ok ? "true" : "false");
+    return ok;
 }
 
 bool UevrHost::invoke_throw_item() {
@@ -1204,9 +1283,118 @@ bool UevrHost::invoke_controller_menu(std::wstring_view prop_name) {
     return ok;
 }
 
+bool UevrHost::invoke_macro_radial() {
+    if (!ue::alive(pc_)) return false;
+    bool ok = false;
+    cvr::seh::call([&] {
+        try {
+            ue::UObject* gi = nullptr;
+            ue::Call ggi(pc_, L"GetGameInstance");
+            if (ggi && ggi.invoke()) gi = ggi.get_obj();
+            if (!ue::alive(gi)) {
+                ue::UObject* statics = ue::cdo(L"Class /Script/Engine.GameplayStatics");
+                if (ue::alive(statics)) {
+                    ue::Call sgi(statics, L"GetGameInstance");
+                    if (sgi) { sgi.obj(L"WorldContextObject", pc_); if (sgi.invoke()) gi = sgi.get_obj(); }
+                }
+            }
+            if (ue::alive(gi)) {
+                ue::UClass* cls = ue::find_class(L"Class /Script/Voyage.VoyageMacroSubsystem");
+                ue::Call gs(gi, L"GetSubsystem");
+                if (gs && cls) {
+                    gs.obj(L"Class", static_cast<ue::UObject*>(cls));
+                    if (gs.invoke()) {
+                        ue::UObject* sub = gs.get_obj();
+                        if (ue::alive(sub)) {
+                            ue::UObject* act = ue::read_object(sub, L"MacroRadialInputAction");
+                            if (ue::alive(act)) ok = simulate_input_action(act, 1.0, 0.0, 0);
+                        }
+                    }
+                }
+            }
+        } catch (...) {
+            ok = false;
+        }
+    });
+    return ok;
+}
+
+bool UevrHost::invoke_companion_radial(Side s) {
+    ue::UObject* c = last_hit_component(s);
+    if (!ue::alive(c) || !ue::alive(pc_)) return false;
+    ue::UObject* owner = ue::component_owner(c);
+    if (!ue::alive(owner) || !ue::is_a(owner, L"Class /Script/Voyage.VoyageCompanionCharacter")) return false;
+    ue::Call can(owner, L"CanOpenRadial");
+    if (can && can.invoke() && !can.get_b()) return false;
+    ue::Call open(owner, L"OpenRadial");
+    if (open) {
+        open.obj(L"InPC", pc_);
+        return open.invoke() && open.get_b();
+    }
+    return false;
+}
+
+bool UevrHost::invoke_widget_scroll(double delta) {
+    if (!ue::alive(widget_inter_)) return false;
+    ue::Call c(widget_inter_, L"ScrollWheel");
+    if (!c) return false;
+    c.real(L"ScrollDelta", delta * 1.5);
+    return c.invoke();
+}
+
+bool UevrHost::invoke_widget_secondary_click() {
+    if (!ue::alive(widget_inter_)) return false;
+    const bool p = invoke_input_action(L"OnSecondaryActionPressed");
+    const bool r = invoke_input_action(L"OnSecondaryActionReleased");
+    return p || r;
+}
+
+bool UevrHost::invoke_release_widget_focus() {
+    if (!ue::alive(pc_)) return false;
+    ue::Call c(pc_, L"ReleaseCameraWidgetFocus");
+    return c && c.invoke() && c.get_b();
+}
+
+bool UevrHost::invoke_exit_ladder() {
+    if (!ue::alive(pawn_)) return false;
+    ue::Call c(pawn_, L"ExitLadderIfUsing");
+    return c && c.invoke();
+}
+
+bool UevrHost::invoke_cable_mount_toggle(Side s) {
+    ue::UObject* c = last_hit_component(s);
+    if (!ue::alive(c)) return false;
+    ue::UObject* owner = ue::component_owner(c);
+    if (!ue::alive(owner) || !ue::is_a(owner, L"Class /Script/Voyage.ModulesConnectCable")) return false;
+    if (ue::UObject* act = ue::read_object(owner, L"MountCableAction")) {
+        if (simulate_input_action(act, 1.0, 0.0, 0)) return true;
+    }
+    if (ue::UObject* act = ue::read_object(owner, L"UnmountCableAction")) {
+        return simulate_input_action(act, 1.0, 0.0, 0);
+    }
+    return false;
+}
+
+bool UevrHost::invoke_equipment_cable_toggle() {
+    ue::UObject* eq = active_equipped_actor();
+    if (!ue::alive(eq)) return false;
+    if (ue::UObject* act = ue::read_object(eq, L"ConnectCableAction")) {
+        if (simulate_input_action(act, 1.0, 0.0, 0)) return true;
+    }
+    if (ue::UObject* act = ue::read_object(eq, L"DisconnectCableAction")) {
+        return simulate_input_action(act, 1.0, 0.0, 0);
+    }
+    return false;
+}
+
 bool UevrHost::invoke_grab_rotate(double h, double v) {
     if (!ue::alive(grabber_)) return false;
     bool ok = false;
+    if (std::fabs(h) > 0.35 || std::fabs(v) > 0.35) {
+        if (ue::UObject* ract = ue::read_object(grabber_, L"RotateAction")) {
+            ok = simulate_input_action(ract, 1.0, 0.0, 0) || ok;
+        }
+    }
     if (std::fabs(h) > 0.35) {
         if (ue::UObject* act = ue::read_object(grabber_, L"RotateActionHorizontal")) {
             ok = simulate_input_action(act, h, 0.0, 1) || ok;

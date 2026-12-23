@@ -30,7 +30,7 @@
 #include <string>
 
 #ifndef CVR_VERSION
-#define CVR_VERSION "0.5.0"
+#define CVR_VERSION "0.5.1"
 #endif
 
 namespace {
