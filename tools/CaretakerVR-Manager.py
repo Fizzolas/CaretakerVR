@@ -20,6 +20,22 @@ PROFILE_PLUGINS_DIR = os.path.join(
 )
 PATHS_FILE = os.path.join(PROFILE_PLUGINS_DIR, "CaretakerVR-paths.txt")
 GAME_PROC = "VoyageSteam-Win64-Shipping.exe"
+UEVR_FORK_URL = "https://github.com/joeyhodge/UEVR/releases"
+_UE58_MARKERS = (b"UE58UITextureOwner", b"UE57SlateSymbols", b"joeyhodge/UEVR")
+
+
+def is_ue58_uevr_dir(path: str) -> bool:
+    if not path:
+        return False
+    dll = os.path.join(path.strip().rstrip("\\/"), "UEVRBackend.dll")
+    if not os.path.isfile(dll):
+        return False
+    try:
+        with open(dll, "rb") as f:
+            data = f.read()
+        return any(marker in data for marker in _UE58_MARKERS)
+    except OSError:
+        return False
 
 
 def resolve_xr_check_exe() -> str:
@@ -76,8 +92,8 @@ def resolve_uevr_dir() -> str:
     candidates = [
         os.path.join(REPO_ROOT, "UEVR"),
         os.path.join(os.path.dirname(REPO_ROOT), "UEVR"),
-        r"C:\UEVR",
         r"C:\UEVR-fork",
+        r"C:\UEVR",
     ]
     local_app = os.environ.get("LOCALAPPDATA", "")
     user_prof = os.environ.get("USERPROFILE", "")
@@ -85,11 +101,6 @@ def resolve_uevr_dir() -> str:
         candidates.append(os.path.join(local_app, "UEVR"))
     if user_prof:
         candidates.append(os.path.join(user_prof, "UEVR"))
-
-    for cand in candidates:
-        clean = cand.rstrip("\\/")
-        if is_valid_uevr_dir(clean):
-            return clean
 
     glob_patterns = [r"C:\UEVR*"]
     if user_prof:
@@ -104,10 +115,25 @@ def resolve_uevr_dir() -> str:
                 except OSError:
                     matches.append((0.0, p))
         for _mtime, p in sorted(matches, reverse=True):
-            clean = p.rstrip("\\/")
-            if is_valid_uevr_dir(clean):
-                return clean
-    return ""
+            candidates.append(p)
+
+    seen = set()
+    valid = []
+    for cand in candidates:
+        clean = cand.rstrip("\\/")
+        if not clean:
+            continue
+        key = os.path.normcase(clean)
+        if key in seen:
+            continue
+        seen.add(key)
+        if is_valid_uevr_dir(clean):
+            valid.append(clean)
+
+    for v in valid:
+        if is_ue58_uevr_dir(v):
+            return v
+    return valid[0] if valid else ""
 
 PRESETS = [
     ("Neutral", "neutral"),
@@ -200,9 +226,8 @@ class CaretakerManager(tk.Tk):
         self.configure(bg="#11151c")
 
         self.uevr_dir = resolve_uevr_dir()
-        self.uevr_dir_var = tk.StringVar(
-            value=self.uevr_dir if self.uevr_dir else "NOT FOUND -- click Browse UEVR... to pick folder containing UEVRBackend.dll"
-        )
+        self.uevr_is_ue58 = is_ue58_uevr_dir(self.uevr_dir) if self.uevr_dir else False
+        self.uevr_dir_var = tk.StringVar(value="")
 
         self._polling = True
         self._loaded_tuning = False
@@ -302,13 +327,14 @@ class CaretakerManager(tk.Tk):
             path_bar,
             textvariable=self.uevr_dir_var,
             bg="#0d1117",
-            fg="#7ee787" if self.uevr_dir else "#e3b341",
+            fg="#e3b341",
             anchor="w",
             padx=8,
             pady=3,
             font=("Consolas", 8),
         )
         self.uevr_lbl.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self._update_uevr_label()
         ttk.Button(path_bar, text="Browse UEVR...", style="Sec.TButton", command=self._browse_uevr_dir).pack(side="right")
 
         nb = ttk.Notebook(self)
@@ -515,9 +541,20 @@ class CaretakerManager(tk.Tk):
     def _set_status(self, msg: str):
         self.status_bar.set(msg)
 
+    def _update_uevr_label(self):
+        if not self.uevr_dir:
+            self.uevr_dir_var.set("NOT FOUND -- install joeyhodge/UEVR (UE 5.8) and click Browse UEVR...")
+            self.uevr_lbl.configure(fg="#e3b341")
+        elif self.uevr_is_ue58:
+            self.uevr_dir_var.set(f"{self.uevr_dir}  [UE 5.8 fork OK]")
+            self.uevr_lbl.configure(fg="#7ee787")
+        else:
+            self.uevr_dir_var.set(f"{self.uevr_dir}  [WARNING: pre-UE 5.8 UEVR -- use joeyhodge/UEVR]")
+            self.uevr_lbl.configure(fg="#e3b341")
+
     def _browse_uevr_dir(self):
         chosen = filedialog.askdirectory(
-            title="Select UEVR Folder (containing UEVRBackend.dll)",
+            title="Select joeyhodge/UEVR Folder (containing UEVRBackend.dll)",
             initialdir=self.uevr_dir if self.uevr_dir else os.path.expanduser("~"),
         )
         if not chosen:
@@ -526,19 +563,32 @@ class CaretakerManager(tk.Tk):
             messagebox.showwarning(
                 "Invalid UEVR Folder",
                 f"The selected folder does not contain UEVRBackend.dll:\n{chosen}\n\n"
-                "Please select your extracted UE 5.8-compatible UEVR folder."
+                f"Please select your extracted joeyhodge/UEVR folder:\n{UEVR_FORK_URL}"
             )
             return
         clean = os.path.normpath(chosen)
+        is_ue58 = is_ue58_uevr_dir(clean)
+        if not is_ue58:
+            messagebox.showwarning(
+                "UEVR Version Mismatch Warning",
+                f"UEVRBackend.dll in:\n{clean}\n\n"
+                "appears to be stock pre-UE 5.8 UEVR.\n\n"
+                "The Last Caretaker runs on Unreal Engine 5.8.2 (D3D12) and currently requires "
+                "the joeyhodge/UEVR fork (ue57performance branch) until upstream praydog/UEVR "
+                f"merges full UE 5.8 support:\n{UEVR_FORK_URL}\n\n"
+                "Your selection will still be saved in case you are testing a newer upstream build."
+            )
         try:
             save_uevr_dir(clean)
         except OSError as exc:
             messagebox.showerror("Save Failed", f"Could not save UEVR folder preference:\n{exc}")
             return
         self.uevr_dir = clean
-        self.uevr_dir_var.set(clean)
-        self.uevr_lbl.configure(fg="#7ee787")
-        self._set_status(f"Saved UEVR folder: {clean}")
+        self.uevr_is_ue58 = is_ue58
+        self._update_uevr_label()
+        self._set_status(
+            f"Saved UEVR folder: {clean}" + ("" if is_ue58 else " (WARNING: pre-UE 5.8 build)")
+        )
         self._refresh_hmd_check()
 
     def _action(self, name: str, extra_args=None):

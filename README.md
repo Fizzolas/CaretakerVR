@@ -14,9 +14,15 @@ Swappable, portable native 6DoF VR mod for *The Last Caretaker* (`VoyageSteam-Wi
 ## Requirements
 
 1. **The Last Caretaker** on Steam (AppID `1783560`).
-2. **A UE 5.8-compatible UEVR build** (extracted anywhere on your PC) containing `UEVRBackend.dll` and `openxr_loader.dll`.
+2. **UEVR (UE 5.8+ Fork Required):** [**joeyhodge/UEVR**](https://github.com/Fizzolas/CaretakerVR#readme) — download from [**joeyhodge/UEVR Releases**](https://github.com/joeyhodge/UEVR/releases) (`ue57performance` branch, *Universal Unreal Engine VR Mod 4.8–5.9*, repo: https://github.com/joeyhodge/UEVR). Tested with commit `7facb9b` (Dec 2026+ releases). Extract it anywhere on your PC (must contain `UEVRBackend.dll` and `openxr_loader.dll`).
 3. **An active OpenXR VR runtime & headset** (Virtual Desktop, SteamVR, Oculus/Meta Link, etc.) for VR play.
 4. **Python 3 with tkinter** *(optional — only needed for the CaretakerVR Studio GUI; CLI scripts work without Python)*.
+
+> [!IMPORTANT]
+> **Why `joeyhodge/UEVR` instead of standard `praydog/UEVR`?**
+> *The Last Caretaker* runs on **Unreal Engine 5.8.2 (D3D12)**. Standard upstream `praydog/UEVR` currently lacks the UE 5.7/5.8 Slate and RHI hooks (`UE58UITextureOwner`, `UE57SlateSymbols`), which can cause broken UI, stereo glitches, or crashes immediately on injection — making CaretakerVR look broken when it is actually a UEVR version mismatch.
+>
+> Use [**joeyhodge/UEVR**](https://github.com/joeyhodge/UEVR/releases) **until upstream `praydog/UEVR` merges full UE 5.8 support**, at which point upstream builds will also work. CaretakerVR automatically prefers a UE 5.8-capable fork when multiple UEVR folders exist and warns (without blocking) if you point it at an older pre-UE 5.8 build.
 
 ---
 
@@ -25,7 +31,7 @@ Swappable, portable native 6DoF VR mod for *The Last Caretaker* (`VoyageSteam-Wi
 1. Download **`CaretakerVR-v0.5.2.zip`** from the [GitHub Releases](https://github.com/Fizzolas/CaretakerVR/releases) page.
 2. Extract the zip into **any folder** you like (for example `D:\Mods\CaretakerVR`).
 3. Double-click **`Launch-CaretakerVR.bat`** to open **CaretakerVR Studio**.
-4. If the **UEVR Folder** bar at the top is yellow, click **`Browse UEVR...`** and select the folder containing `UEVRBackend.dll` (saved once in `%APPDATA%` and remembered forever).
+4. If the **UEVR Folder** bar at the top is yellow, click **`Browse UEVR...`** and select your extracted [**joeyhodge/UEVR**](https://github.com/joeyhodge/UEVR/releases) folder containing `UEVRBackend.dll` (saved once in `%APPDATA%` and remembered forever).
 5. Click **`Install Mod`**.
 
 > **No Python installed?** Just double-click **`Install-CaretakerVR.bat`** (or pass `-UevrDir "D:\Path\To\UEVR"` from PowerShell), then use `CaretakerVR.ps1` directly.
@@ -45,8 +51,8 @@ cd CaretakerVR
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCVR_VERSION=0.5.2"
 cmake --build build --config Release
 
-# Install (replace path with your UE 5.8 UEVR folder)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\CaretakerVR.ps1 install -UevrDir "D:\Path\To\UEVR"
+# Install (replace path with your extracted joeyhodge/UEVR folder)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\CaretakerVR.ps1 install -UevrDir "D:\Path\To\UEVR-fork"
 
 # Optional: build and run headless unit tests (no headset needed)
 cmake -S . -B build-tests -G "Visual Studio 17 2022" -A x64 "-DCVR_VERSION=0.5.2" -DCVR_BUILD_TESTS=ON
@@ -140,6 +146,7 @@ All body zones are yaw-locked to your HMD/torso with exit hysteresis and haptic 
 
 ## Troubleshooting
 
+- **Crashes, black screen, or broken UI immediately after VR injection (UEVR version mismatch):** Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\CaretakerVR.ps1 status` (or check the **UEVR Folder** bar in CaretakerVR Studio). If it warns about a stock pre-UE 5.8 build, switch to [**joeyhodge/UEVR Releases**](https://github.com/joeyhodge/UEVR/releases) (`ue57performance` branch) until upstream `praydog/UEVR` merges full UE 5.8 support.
 - **"running scripts is disabled on this system":** Always use `Install-CaretakerVR.bat`, `Launch-CaretakerVR.bat`, or prefix commands with `powershell -NoProfile -ExecutionPolicy Bypass -File .\CaretakerVR.ps1 ...`.
 - **"UEVR folder not found (UEVRBackend.dll missing)":** Click **`Browse UEVR...`** in CaretakerVR Studio, set `$env:UEVR_DIR`, or run `Install-CaretakerVR.bat -UevrDir "D:\Path\To\UEVR"`. Make sure you selected the folder containing `UEVRBackend.dll` (not a parent wrapper folder).
 - **"NO VR HEADSET DETECTED":** Wake your headset and OpenXR runtime (Virtual Desktop / SteamVR / Meta Link) and click **`Check HMD`**. To design/test without a headset, open the **`Virtual Headset (Design)`** tab in Studio and enable **Simulate Active VR Headset**.

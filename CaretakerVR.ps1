@@ -55,6 +55,7 @@ $DistDir     = Join-Path $RepoRoot 'dist'
 $SteamAppUri = 'steam://rungameid/1783560'
 $GameProc    = 'VoyageSteam-Win64-Shipping'
 $TelemetryUrl = 'http://127.0.0.1:17835'
+$RequiredUevrForkUrl = 'https://github.com/joeyhodge/UEVR/releases'
 
 function Info([string]$Msg) {
     Write-Host ('[CaretakerVR] ' + $Msg)
@@ -70,6 +71,32 @@ function Test-UevrDir([string]$Dir) {
     if (-not $clean) { return $false }
     if (-not (Test-Path -LiteralPath $clean -PathType Container)) { return $false }
     return (Test-Path -LiteralPath (Join-Path $clean 'UEVRBackend.dll') -PathType Leaf)
+}
+
+function Test-UevrUe58Support([string]$Dir) {
+    $clean = Trim-DirPath $Dir
+    if (-not $clean) { return $false }
+    $dll = Join-Path $clean 'UEVRBackend.dll'
+    if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { return $false }
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($dll)
+        $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+        if ($text.Contains('UE58UITextureOwner') -or $text.Contains('UE57SlateSymbols') -or $text.Contains('joeyhodge/UEVR')) {
+            return $true
+        }
+    } catch {
+        return $false
+    }
+    return $false
+}
+
+function Warn-IfLegacyUevr {
+    if ($ResolvedUevrDir -and -not $ResolvedUevrUe58) {
+        Info ('WARNING: UEVRBackend.dll in ' + $ResolvedUevrDir + ' appears to be stock pre-UE 5.8 UEVR.')
+        Info '  The Last Caretaker runs on UE 5.8.2 and requires the joeyhodge/UEVR fork'
+        Info '  until upstream praydog/UEVR merges full UE 5.8 support:'
+        Info ('  ' + $RequiredUevrForkUrl)
+    }
 }
 
 function Read-SavedUevrDir {
@@ -115,14 +142,10 @@ function Resolve-UevrDir([string]$ExplicitDir) {
     $candidates.Add((Join-Path $RepoRoot 'UEVR'))
     $parent = Split-Path -Parent $RepoRoot
     if ($parent) { $candidates.Add((Join-Path $parent 'UEVR')) }
-    $candidates.Add('C:\UEVR')
     $candidates.Add('C:\UEVR-fork')
+    $candidates.Add('C:\UEVR')
     if ($env:LOCALAPPDATA) { $candidates.Add((Join-Path $env:LOCALAPPDATA 'UEVR')) }
     if ($env:USERPROFILE) { $candidates.Add((Join-Path $env:USERPROFILE 'UEVR')) }
-
-    foreach ($c in $candidates) {
-        if (Test-UevrDir $c) { return (Trim-DirPath $c) }
-    }
 
     $globPatterns = New-Object System.Collections.Generic.List[string]
     $globPatterns.Add('C:\UEVR*')
@@ -133,15 +156,31 @@ function Resolve-UevrDir([string]$ExplicitDir) {
     foreach ($pat in $globPatterns) {
         $dirs = Get-ChildItem -Path $pat -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
         foreach ($d in $dirs) {
-            if (Test-UevrDir $d.FullName) { return (Trim-DirPath $d.FullName) }
+            $candidates.Add($d.FullName)
         }
     }
 
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $valid = New-Object System.Collections.Generic.List[string]
+    foreach ($c in $candidates) {
+        $clean = Trim-DirPath $c
+        if (-not $clean) { continue }
+        if (-not $seen.Add($clean)) { continue }
+        if (Test-UevrDir $clean) {
+            $valid.Add($clean)
+        }
+    }
+
+    foreach ($v in $valid) {
+        if (Test-UevrUe58Support $v) { return $v }
+    }
+    if ($valid.Count -gt 0) { return $valid[0] }
     return $null
 }
 
 $ExplicitUevr = $UevrDir
 $ResolvedUevrDir = Resolve-UevrDir $ExplicitUevr
+$ResolvedUevrUe58 = if ($ResolvedUevrDir) { Test-UevrUe58Support $ResolvedUevrDir } else { $false }
 if ($ExplicitUevr -and $ResolvedUevrDir -and ($Action -ne 'uninstall')) {
     Save-UevrDir $ResolvedUevrDir
 }
@@ -333,8 +372,16 @@ function Show-Status {
              elseif ($off) { 'DISABLED (swapped out)' }
              else { 'NOT INSTALLED' }
 
+    $uevrLabel = if (-not $ResolvedUevrDir) {
+        'NOT FOUND (install joeyhodge/UEVR, set UEVR_DIR, pass -UevrDir "<path>", or click Browse UEVR in Studio)'
+    } elseif ($ResolvedUevrUe58) {
+        $ResolvedUevrDir + ' (UE 5.8 fork detected)'
+    } else {
+        $ResolvedUevrDir + ' (WARNING: stock pre-UE 5.8 build -- see joeyhodge/UEVR)'
+    }
     Info ('mod state     : ' + $state)
-    Info ('uevr folder   : ' + $(if ($ResolvedUevrDir) { $ResolvedUevrDir } else { 'NOT FOUND (set UEVR_DIR, pass -UevrDir "<path>", or click Browse UEVR in Studio)' }))
+    Info ('uevr folder   : ' + $uevrLabel)
+    Warn-IfLegacyUevr
     Info ('loader dll    : ' + $(if ($on) { $DstLoader } elseif ($off) { $DstLoaderOff } else { 'missing' }))
     Info ('core dll      : ' + $(if ($core) { $DstCore } else { 'missing' }))
     Info ('config backup : ' + $(if ($bak) { $CfgBackup } else { 'none' }))
@@ -383,9 +430,10 @@ switch ($Action) {
         }
         Apply-TunedProfile
         if ($ResolvedUevrDir) {
-            Info ('uevr folder   : ' + $ResolvedUevrDir)
+            Info ('uevr folder   : ' + $ResolvedUevrDir + $(if ($ResolvedUevrUe58) { ' (UE 5.8 fork detected)' } else { '' }))
+            Warn-IfLegacyUevr
         } else {
-            Info 'note: UEVR folder not auto-detected yet. Before launch-vr, set UEVR_DIR, pass -UevrDir "<path>", or click Browse UEVR in Studio.'
+            Info ('note: UEVR folder not auto-detected yet. Download joeyhodge/UEVR (' + $RequiredUevrForkUrl + '), then set UEVR_DIR, pass -UevrDir "<path>", or click Browse UEVR in Studio.')
         }
         Info 'install complete (zero game files modified)'
     }
@@ -433,9 +481,10 @@ switch ($Action) {
     }
     'inject' {
         if (-not $ResolvedUevrDir) {
-            Info 'UEVR folder not found (UEVRBackend.dll missing). Pass -UevrDir "<path>", set UEVR_DIR, or select it in Studio.'
+            Info ('UEVR folder not found (UEVRBackend.dll missing). Download joeyhodge/UEVR from ' + $RequiredUevrForkUrl)
             exit 1
         }
+        Warn-IfLegacyUevr
         $xr = Test-VrHeadset
         if (-not $xr.Ready -and -not $ForceInject) {
             Info ('NO VR HEADSET DETECTED: ' + $xr.Detail)
@@ -455,10 +504,11 @@ switch ($Action) {
     }
     'launch-vr' {
         if (-not $ResolvedUevrDir) {
-            Info 'UEVR folder not found (UEVRBackend.dll missing).'
+            Info ('UEVR folder not found (UEVRBackend.dll missing). Download joeyhodge/UEVR from ' + $RequiredUevrForkUrl)
             Info 'Pass -UevrDir "<path>", set UEVR_DIR, place it at .\UEVR, or click Browse UEVR in Studio.'
             exit 1
         }
+        Warn-IfLegacyUevr
         $xr = Test-VrHeadset
         if (-not $xr.Ready -and -not $ForceInject) {
             Info ('NO VR HEADSET DETECTED: ' + $xr.Detail)
@@ -540,10 +590,16 @@ switch ($Action) {
             'Zero game files are modified. Flatscreen gameplay is completely untouched when no',
             'VR headset is active (or when launched normally through Steam).',
             '',
+            'REQUIRED UEVR FORK (UE 5.8.2):',
+            '  The Last Caretaker runs on Unreal Engine 5.8.2 (D3D12). Until upstream praydog/UEVR',
+            '  merges full UE 5.8 support, download the joeyhodge/UEVR fork (ue57performance branch):',
+            '    https://github.com/joeyhodge/UEVR/releases',
+            '  Standard pre-UE 5.8 UEVR builds may crash or show broken UI/stereo on injection.',
+            '',
             'Portable Quick Start (works from ANY folder):',
             '  1. Extract this zip into any folder.',
             '  2. Double-click Launch-CaretakerVR.bat to open CaretakerVR Studio.',
-            '  3. If your UE 5.8 UEVR folder is not auto-detected, click "Browse UEVR..."',
+            '  3. If your joeyhodge/UEVR folder is not auto-detected, click "Browse UEVR..."',
             '     and select the folder containing UEVRBackend.dll (saved automatically).',
             '  4. Click "Install Mod", then "Launch VR (No GUI)".',
             '',
