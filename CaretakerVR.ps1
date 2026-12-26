@@ -20,8 +20,8 @@ param(
     [ValidateSet('status','check-vr','apply-profile','install','enable','disable','uninstall','hot-reload','inject','launch-vr','launch-flat','package')]
     [string]$Action = 'status',
     [string]$Profile = 'VoyageSteam-Win64-Shipping',
-    [string]$UevrDir = 'C:\UEVR-fork',
-    [string]$Version = '0.5.1',
+    [string]$UevrDir = '',
+    [string]$Version = '0.5.2',
     [switch]$ForceInject
 )
 
@@ -44,6 +44,7 @@ $DstCore     = Join-Path $CoreDir 'CaretakerVR_Core.dll'
 $DstXrCheck  = Join-Path $CoreDir 'CaretakerVR_XRCheck.exe'
 $DstInject   = Join-Path $CoreDir 'CaretakerVR_Inject.exe'
 $IniPath     = Join-Path $PluginsDir 'CaretakerVR.ini'
+$PathsFile   = Join-Path $PluginsDir 'CaretakerVR-paths.txt'
 $CfgPath     = Join-Path $ProfileDir 'config.txt'
 $CfgBackup   = Join-Path $ProfileDir 'config.txt.pre-caretaker.bak'
 $UsrPath     = Join-Path $ProfileDir 'user_script.txt'
@@ -57,6 +58,92 @@ $TelemetryUrl = 'http://127.0.0.1:17835'
 
 function Info([string]$Msg) {
     Write-Host ('[CaretakerVR] ' + $Msg)
+}
+
+function Trim-DirPath([string]$Dir) {
+    if (-not $Dir) { return '' }
+    return $Dir.Trim().TrimEnd('\', '/')
+}
+
+function Test-UevrDir([string]$Dir) {
+    $clean = Trim-DirPath $Dir
+    if (-not $clean) { return $false }
+    if (-not (Test-Path -LiteralPath $clean -PathType Container)) { return $false }
+    return (Test-Path -LiteralPath (Join-Path $clean 'UEVRBackend.dll') -PathType Leaf)
+}
+
+function Read-SavedUevrDir {
+    if (-not (Test-Path -LiteralPath $PathsFile -PathType Leaf)) { return $null }
+    $lines = Get-Content -LiteralPath $PathsFile -ErrorAction SilentlyContinue
+    foreach ($line in $lines) {
+        if ($line -match '^\s*uevr_dir\s*=\s*(.+?)\s*$') {
+            $val = Trim-DirPath $matches[1]
+            if ($val) { return $val }
+        }
+    }
+    return $null
+}
+
+function Save-UevrDir([string]$Dir) {
+    $clean = Trim-DirPath $Dir
+    if (-not $clean) { return }
+    if (-not (Test-Path -LiteralPath $PluginsDir)) {
+        New-Item -ItemType Directory -Path $PluginsDir -Force | Out-Null
+    }
+    Set-Content -LiteralPath $PathsFile -Value ('uevr_dir=' + $clean) -Encoding ASCII
+}
+
+function Resolve-UevrDir([string]$ExplicitDir) {
+    if ($ExplicitDir -and $ExplicitDir.Trim()) {
+        $clean = Trim-DirPath $ExplicitDir
+        if (-not (Test-UevrDir $clean)) {
+            throw ('Specified -UevrDir does not contain UEVRBackend.dll: ' + $clean)
+        }
+        return $clean
+    }
+
+    if ($env:UEVR_DIR -and (Test-UevrDir $env:UEVR_DIR)) {
+        return (Trim-DirPath $env:UEVR_DIR)
+    }
+
+    $saved = Read-SavedUevrDir
+    if ($saved -and (Test-UevrDir $saved)) {
+        return $saved
+    }
+
+    $candidates = New-Object System.Collections.Generic.List[string]
+    $candidates.Add((Join-Path $RepoRoot 'UEVR'))
+    $parent = Split-Path -Parent $RepoRoot
+    if ($parent) { $candidates.Add((Join-Path $parent 'UEVR')) }
+    $candidates.Add('C:\UEVR')
+    $candidates.Add('C:\UEVR-fork')
+    if ($env:LOCALAPPDATA) { $candidates.Add((Join-Path $env:LOCALAPPDATA 'UEVR')) }
+    if ($env:USERPROFILE) { $candidates.Add((Join-Path $env:USERPROFILE 'UEVR')) }
+
+    foreach ($c in $candidates) {
+        if (Test-UevrDir $c) { return (Trim-DirPath $c) }
+    }
+
+    $globPatterns = New-Object System.Collections.Generic.List[string]
+    $globPatterns.Add('C:\UEVR*')
+    if ($env:USERPROFILE) {
+        $globPatterns.Add((Join-Path $env:USERPROFILE 'Desktop\UEVR*'))
+        $globPatterns.Add((Join-Path $env:USERPROFILE 'Downloads\UEVR*'))
+    }
+    foreach ($pat in $globPatterns) {
+        $dirs = Get-ChildItem -Path $pat -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+        foreach ($d in $dirs) {
+            if (Test-UevrDir $d.FullName) { return (Trim-DirPath $d.FullName) }
+        }
+    }
+
+    return $null
+}
+
+$ExplicitUevr = $UevrDir
+$ResolvedUevrDir = Resolve-UevrDir $ExplicitUevr
+if ($ExplicitUevr -and $ResolvedUevrDir -and ($Action -ne 'uninstall')) {
+    Save-UevrDir $ResolvedUevrDir
 }
 
 function Set-ConfigKV([string]$Path, [string]$Key, [string]$Value) {
@@ -149,6 +236,15 @@ function Restore-VrCameraConfig {
 }
 
 function Invoke-HeadlessInject {
+    if (-not $ResolvedUevrDir) {
+        Info 'UEVR folder not found (UEVRBackend.dll missing).'
+        Info 'Fix with any one of these options:'
+        Info '  1. Place your UE 5.8 UEVR folder at .\UEVR next to this script'
+        Info '  2. Pass -UevrDir "D:\Path\To\UEVR" once (remembered automatically)'
+        Info '  3. Set the UEVR_DIR environment variable'
+        Info '  4. Open Launch-CaretakerVR.bat and click Browse UEVR...'
+        exit 1
+    }
     $exe = $null
     if (Test-Path -LiteralPath $SrcInject) { $exe = $SrcInject }
     elseif (Test-Path -LiteralPath $DstInject) { $exe = $DstInject }
@@ -156,7 +252,7 @@ function Invoke-HeadlessInject {
         throw 'CaretakerVR_Inject.exe missing; run build or install first'
     }
     Info ('headless inject (zero UEVRInjector GUI) via ' + $exe)
-    $out = & $exe --process ($GameProc + '.exe') --uevr-dir $UevrDir --json 2>&1
+    $out = & $exe --process ($GameProc + '.exe') --uevr-dir $ResolvedUevrDir --json 2>&1
     $code = $LASTEXITCODE
     Info ('inject result: ' + (($out | ForEach-Object { $_.ToString() }) -join ' ').Trim())
     if ($code -ne 0) {
@@ -215,8 +311,12 @@ function Test-VrHeadset {
     if (-not $exe) {
         return @{ Ready = $false; Code = 2; Detail = 'CaretakerVR_XRCheck.exe missing (rebuild or install first)' }
     }
-    $loader = Join-Path $UevrDir 'openxr_loader.dll'
-    $out = & $exe --loader $loader 2>&1
+    $loader = if ($ResolvedUevrDir) { Join-Path $ResolvedUevrDir 'openxr_loader.dll' } else { $null }
+    if ($loader -and (Test-Path -LiteralPath $loader -PathType Leaf)) {
+        $out = & $exe --loader $loader 2>&1
+    } else {
+        $out = & $exe 2>&1
+    }
     $code = $LASTEXITCODE
     return @{ Ready = ($code -eq 0); Code = $code; Detail = (($out | ForEach-Object { $_.ToString() }) -join ' ').Trim() }
 }
@@ -234,6 +334,7 @@ function Show-Status {
              else { 'NOT INSTALLED' }
 
     Info ('mod state     : ' + $state)
+    Info ('uevr folder   : ' + $(if ($ResolvedUevrDir) { $ResolvedUevrDir } else { 'NOT FOUND (set UEVR_DIR, pass -UevrDir "<path>", or click Browse UEVR in Studio)' }))
     Info ('loader dll    : ' + $(if ($on) { $DstLoader } elseif ($off) { $DstLoaderOff } else { 'missing' }))
     Info ('core dll      : ' + $(if ($core) { $DstCore } else { 'missing' }))
     Info ('config backup : ' + $(if ($bak) { $CfgBackup } else { 'none' }))
@@ -281,6 +382,11 @@ switch ($Action) {
             Copy-WithHash $SrcInject $DstInject
         }
         Apply-TunedProfile
+        if ($ResolvedUevrDir) {
+            Info ('uevr folder   : ' + $ResolvedUevrDir)
+        } else {
+            Info 'note: UEVR folder not auto-detected yet. Before launch-vr, set UEVR_DIR, pass -UevrDir "<path>", or click Browse UEVR in Studio.'
+        }
         Info 'install complete (zero game files modified)'
     }
     'enable' {
@@ -310,6 +416,7 @@ switch ($Action) {
         if (Test-Path -LiteralPath $DstLoader) { Remove-Item -LiteralPath $DstLoader -Force }
         if (Test-Path -LiteralPath $DstLoaderOff) { Remove-Item -LiteralPath $DstLoaderOff -Force }
         if (Test-Path -LiteralPath $CoreDir) { Remove-Item -LiteralPath $CoreDir -Recurse -Force }
+        if (Test-Path -LiteralPath $PathsFile) { Remove-Item -LiteralPath $PathsFile -Force }
         Restore-VrCameraConfig
         Info 'CaretakerVR uninstalled (stock UEVR config restored; zero game files touched)'
     }
@@ -325,6 +432,10 @@ switch ($Action) {
         }
     }
     'inject' {
+        if (-not $ResolvedUevrDir) {
+            Info 'UEVR folder not found (UEVRBackend.dll missing). Pass -UevrDir "<path>", set UEVR_DIR, or select it in Studio.'
+            exit 1
+        }
         $xr = Test-VrHeadset
         if (-not $xr.Ready -and -not $ForceInject) {
             Info ('NO VR HEADSET DETECTED: ' + $xr.Detail)
@@ -332,13 +443,22 @@ switch ($Action) {
             exit 2
         }
         if (-not (Test-Path -LiteralPath $DstLoader)) {
-            & $PSCommandPath -Action enable -Profile $Profile -UevrDir $UevrDir
+            if ($ResolvedUevrDir) {
+                & $PSCommandPath -Action enable -Profile $Profile -UevrDir $ResolvedUevrDir
+            } else {
+                & $PSCommandPath -Action enable -Profile $Profile
+            }
         } else {
             Apply-TunedProfile
         }
         Invoke-HeadlessInject
     }
     'launch-vr' {
+        if (-not $ResolvedUevrDir) {
+            Info 'UEVR folder not found (UEVRBackend.dll missing).'
+            Info 'Pass -UevrDir "<path>", set UEVR_DIR, place it at .\UEVR, or click Browse UEVR in Studio.'
+            exit 1
+        }
         $xr = Test-VrHeadset
         if (-not $xr.Ready -and -not $ForceInject) {
             Info ('NO VR HEADSET DETECTED: ' + $xr.Detail)
@@ -352,7 +472,11 @@ switch ($Action) {
             Info ('WARNING: -ForceInject specified with NO HMD (' + $xr.Detail + '). In-plugin no-HMD failsafe will activate.')
         }
         if (-not (Test-Path -LiteralPath $DstLoader)) {
-            & $PSCommandPath -Action enable -Profile $Profile -UevrDir $UevrDir
+            if ($ResolvedUevrDir) {
+                & $PSCommandPath -Action enable -Profile $Profile -UevrDir $ResolvedUevrDir
+            } else {
+                & $PSCommandPath -Action enable -Profile $Profile
+            }
         } else {
             Apply-TunedProfile
         }
@@ -400,29 +524,36 @@ switch ($Action) {
             Copy-Item (Join-Path $ProfilesDir '*') $dstProf -Force
         }
         Copy-Item (Join-Path $RepoRoot 'CaretakerVR.ps1') $stage -Force
+        Copy-Item (Join-Path $RepoRoot 'Install-CaretakerVR.bat') $stage -Force
         Copy-Item (Join-Path $RepoRoot 'Launch-CaretakerVR.bat') $stage -Force
+        if (Test-Path -LiteralPath (Join-Path $RepoRoot 'README.md')) {
+            Copy-Item (Join-Path $RepoRoot 'README.md') $stage -Force
+        }
         Copy-Item (Join-Path $RepoRoot 'install\install-plugin.ps1') (Join-Path $stage 'install\') -Force
         Copy-Item (Join-Path $RepoRoot 'tools\CaretakerVR-Manager.py') (Join-Path $stage 'tools\') -Force
         Copy-Item (Join-Path $RepoRoot 'tools\README-TOOLS.md') (Join-Path $stage 'tools\') -Force
 
         $readme = @(
-            ('CaretakerVR v' + $Version + ' -- Swappable Native VR Mod for The Last Caretaker'),
+            ('CaretakerVR v' + $Version + ' -- Portable Native VR Mod for The Last Caretaker'),
             '=================================================================================',
             '',
             'Zero game files are modified. Flatscreen gameplay is completely untouched when no',
             'VR headset is active (or when launched normally through Steam).',
             '',
-            'Quick Start:',
-            '  1. Double-click Launch-CaretakerVR.bat to open the Control Center, OR run:',
-            '       powershell -ExecutionPolicy Bypass -File .\CaretakerVR.ps1 install',
-            '       powershell -ExecutionPolicy Bypass -File .\CaretakerVR.ps1 launch-vr',
-            '  2. To swap CaretakerVR out cleanly:',
-            '       powershell -ExecutionPolicy Bypass -File .\CaretakerVR.ps1 disable',
-            '  3. To play normal flatscreen:',
-            '       Launch through Steam or run .\CaretakerVR.ps1 launch-flat',
-            '  4. Pre-injection headset guard:',
-            '       CaretakerVR_XRCheck.exe blocks UEVR injection automatically when no VR headset',
-            '       is awake, preventing flatscreen black screen / GUI ghosting / freezes.'
+            'Portable Quick Start (works from ANY folder):',
+            '  1. Extract this zip into any folder.',
+            '  2. Double-click Launch-CaretakerVR.bat to open CaretakerVR Studio.',
+            '  3. If your UE 5.8 UEVR folder is not auto-detected, click "Browse UEVR..."',
+            '     and select the folder containing UEVRBackend.dll (saved automatically).',
+            '  4. Click "Install Mod", then "Launch VR (No GUI)".',
+            '',
+            'Zero-Python CLI alternative:',
+            '  Install : Double-click Install-CaretakerVR.bat (or run CaretakerVR.ps1 install -UevrDir "D:\Path\To\UEVR")',
+            '  Play VR : powershell -NoProfile -ExecutionPolicy Bypass -File .\CaretakerVR.ps1 launch-vr',
+            '  Flat    : Launch through Steam or run CaretakerVR.ps1 launch-flat',
+            '  Disable : powershell -NoProfile -ExecutionPolicy Bypass -File .\CaretakerVR.ps1 disable',
+            '',
+            'See README.md for the full controls guide, 8 diegetic body zones, and troubleshooting.'
         )
         Set-Content -LiteralPath (Join-Path $stage 'README-INSTALL.txt') -Value $readme -Encoding ASCII
 

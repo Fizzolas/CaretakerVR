@@ -4,7 +4,7 @@ This directory holds offline and live tooling for developing, inspecting, and tu
 
 ## 1. FModel (`tools/FModel/FModel.exe`)
 Offline asset/Blueprint/AnimBP/InputMapping viewer for `.pak` / `.utoc` / `.ucas` archives.
-- **Game Directory:** `C:\Program Files (x86)\Steam\steamapps\common\Voyage\Voyage\Content\Paks`
+- **Game Directory (default Steam library):** `C:\Program Files (x86)\Steam\steamapps\common\Voyage\Voyage\Content\Paks` (adjust if installed in a custom Steam library)
 - **UE Version:** Select the latest UE5 version available (`GAME_UE5_6` / `GAME_UE5_7` / `GAME_UE5_8`).
 - **Key Assets to Inspect:**
   - `Voyage/Content/Characters/Mannequins/Animations/ABP_Manny_New.uasset` (arm AnimGraph & IK nodes)

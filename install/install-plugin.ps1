@@ -4,6 +4,7 @@
 [CmdletBinding()]
 param(
     [string]$Profile = 'VoyageSteam-Win64-Shipping',
+    [string]$UevrDir = '',
     [switch]$DryRun,
     [switch]$NoBackup
 )
@@ -13,9 +14,17 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $mgr = Join-Path $repoRoot 'CaretakerVR.ps1'
 
 if ($DryRun) {
-    & $mgr -Action status -Profile $Profile
+    if ($UevrDir) {
+        & $mgr -Action status -Profile $Profile -UevrDir $UevrDir
+    } else {
+        & $mgr -Action status -Profile $Profile
+    }
     exit $LASTEXITCODE
 }
 
-& $mgr -Action install -Profile $Profile
+if ($UevrDir) {
+    & $mgr -Action install -Profile $Profile -UevrDir $UevrDir
+} else {
+    & $mgr -Action install -Profile $Profile
+}
 exit $LASTEXITCODE

@@ -1,12 +1,13 @@
-"""CaretakerVR Studio v0.5.1 -- consolidated zero-GUI VR runtime & Virtual Design Studio."""
+"""CaretakerVR Studio v0.5.2 -- consolidated zero-GUI VR runtime & Virtual Design Studio."""
 import ctypes
+import glob
 import json
 import os
 import subprocess
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 import urllib.error
 import urllib.request
 
@@ -14,11 +15,99 @@ API_BASE = "http://127.0.0.1:17835"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PS_SCRIPT = os.path.join(REPO_ROOT, "CaretakerVR.ps1")
 FMODEL_EXE = os.path.join(REPO_ROOT, "tools", "FModel", "FModel.exe")
-XR_CHECK_EXE = os.path.join(REPO_ROOT, "build", "Release", "CaretakerVR_XRCheck.exe")
-INJECT_EXE = os.path.join(REPO_ROOT, "build", "Release", "CaretakerVR_Inject.exe")
-UEVR_OPENXR_LOADER = r"C:\UEVR-fork\openxr_loader.dll"
-UEVR_DIR = r"C:\UEVR-fork"
+PROFILE_PLUGINS_DIR = os.path.join(
+    os.environ.get("APPDATA", ""), "UnrealVRMod", "VoyageSteam-Win64-Shipping", "plugins"
+)
+PATHS_FILE = os.path.join(PROFILE_PLUGINS_DIR, "CaretakerVR-paths.txt")
 GAME_PROC = "VoyageSteam-Win64-Shipping.exe"
+
+
+def resolve_xr_check_exe() -> str:
+    local = os.path.join(REPO_ROOT, "build", "Release", "CaretakerVR_XRCheck.exe")
+    if os.path.isfile(local):
+        return local
+    installed = os.path.join(PROFILE_PLUGINS_DIR, "CaretakerVR", "CaretakerVR_XRCheck.exe")
+    if os.path.isfile(installed):
+        return installed
+    return ""
+
+
+def is_valid_uevr_dir(path: str) -> bool:
+    if not path:
+        return False
+    clean = path.strip().rstrip("\\/")
+    return bool(clean and os.path.isdir(clean) and os.path.isfile(os.path.join(clean, "UEVRBackend.dll")))
+
+
+def load_saved_uevr_dir() -> str:
+    if not os.path.isfile(PATHS_FILE):
+        return ""
+    try:
+        with open(PATHS_FILE, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                s = line.strip()
+                if s.startswith("uevr_dir="):
+                    val = s[len("uevr_dir="):].strip().rstrip("\\/")
+                    if val:
+                        return val
+    except OSError:
+        pass
+    return ""
+
+
+def save_uevr_dir(path: str) -> None:
+    clean = path.strip().rstrip("\\/")
+    if not clean:
+        return
+    os.makedirs(PROFILE_PLUGINS_DIR, exist_ok=True)
+    with open(PATHS_FILE, "w", encoding="ascii", errors="ignore") as f:
+        f.write(f"uevr_dir={clean}\n")
+
+
+def resolve_uevr_dir() -> str:
+    env_dir = os.environ.get("UEVR_DIR", "").strip().rstrip("\\/")
+    if is_valid_uevr_dir(env_dir):
+        return env_dir
+
+    saved = load_saved_uevr_dir()
+    if is_valid_uevr_dir(saved):
+        return saved
+
+    candidates = [
+        os.path.join(REPO_ROOT, "UEVR"),
+        os.path.join(os.path.dirname(REPO_ROOT), "UEVR"),
+        r"C:\UEVR",
+        r"C:\UEVR-fork",
+    ]
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    user_prof = os.environ.get("USERPROFILE", "")
+    if local_app:
+        candidates.append(os.path.join(local_app, "UEVR"))
+    if user_prof:
+        candidates.append(os.path.join(user_prof, "UEVR"))
+
+    for cand in candidates:
+        clean = cand.rstrip("\\/")
+        if is_valid_uevr_dir(clean):
+            return clean
+
+    glob_patterns = [r"C:\UEVR*"]
+    if user_prof:
+        glob_patterns.append(os.path.join(user_prof, "Desktop", "UEVR*"))
+        glob_patterns.append(os.path.join(user_prof, "Downloads", "UEVR*"))
+    for pat in glob_patterns:
+        matches = []
+        for p in glob.glob(pat):
+            if os.path.isdir(p):
+                try:
+                    matches.append((os.path.getmtime(p), p))
+                except OSError:
+                    matches.append((0.0, p))
+        for _mtime, p in sorted(matches, reverse=True):
+            clean = p.rstrip("\\/")
+            if is_valid_uevr_dir(clean):
+                return clean
+    return ""
 
 PRESETS = [
     ("Neutral", "neutral"),
@@ -67,16 +156,19 @@ def run_ps_async(action: str, extra_args, on_done):
     threading.Thread(target=worker, daemon=True).start()
 
 
-def check_hmd_async(on_done):
+def check_hmd_async(uevr_dir: str, on_done):
     def worker():
-        if not os.path.exists(XR_CHECK_EXE):
+        xr_exe = resolve_xr_check_exe()
+        if not xr_exe:
             on_done(False, "XRCheck missing")
             return
+        cmd = [xr_exe, "--json"]
+        if uevr_dir:
+            loader = os.path.join(uevr_dir, "openxr_loader.dll")
+            if os.path.isfile(loader):
+                cmd.extend(["--loader", loader])
         try:
-            proc = subprocess.run(
-                [XR_CHECK_EXE, "--loader", UEVR_OPENXR_LOADER, "--json"],
-                capture_output=True, text=True, timeout=8
-            )
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
             txt = (proc.stdout or proc.stderr or "").strip()
             data = json.loads(txt) if txt.startswith("{") else {}
             ready = proc.returncode == 0 and bool(data.get("hmd_ready", False))
@@ -103,9 +195,14 @@ def http_post(path: str, body: str = "", timeout: float = 1.5):
 class CaretakerManager(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("CaretakerVR Studio v0.5.1 -- Consolidated VR Runtime")
-        self.geometry("1020x740")
+        self.title("CaretakerVR Studio v0.5.2 -- Consolidated VR Runtime")
+        self.geometry("1020x770")
         self.configure(bg="#11151c")
+
+        self.uevr_dir = resolve_uevr_dir()
+        self.uevr_dir_var = tk.StringVar(
+            value=self.uevr_dir if self.uevr_dir else "NOT FOUND -- click Browse UEVR... to pick folder containing UEVRBackend.dll"
+        )
 
         self._polling = True
         self._loaded_tuning = False
@@ -165,7 +262,7 @@ class CaretakerManager(tk.Tk):
     def _build_ui(self):
         top = ttk.Frame(self, padding=(14, 10))
         top.pack(fill="x")
-        ttk.Label(top, text="CaretakerVR Studio v0.5.1", style="Header.TLabel").pack(side="left")
+        ttk.Label(top, text="CaretakerVR Studio v0.5.2", style="Header.TLabel").pack(side="left")
 
         self.badge_var = tk.StringVar(value="WAITING FOR GAME")
         self.badge_lbl = tk.Label(
@@ -193,9 +290,26 @@ class CaretakerManager(tk.Tk):
         ttk.Checkbutton(bar, text="Auto-Runtime Active", variable=self.auto_runtime_var, style="Top.TCheckbutton").pack(side="left", padx=(0, 12))
         ttk.Button(bar, text="Launch VR (No GUI)", command=self._launch_vr_guarded).pack(side="left", padx=(0, 6))
         ttk.Button(bar, text="Launch Flatscreen", style="Sec.TButton", command=lambda: self._action("launch-flat")).pack(side="left", padx=4)
+        ttk.Button(bar, text="Install Mod", style="Sec.TButton", command=lambda: self._action("install")).pack(side="left", padx=4)
         ttk.Button(bar, text="Apply Tuned Profile", style="Sec.TButton", command=lambda: self._action("apply-profile")).pack(side="left", padx=4)
         ttk.Button(bar, text="Hot-Reload Core", style="Sec.TButton", command=lambda: self._action("hot-reload")).pack(side="left", padx=4)
         ttk.Button(bar, text="Open FModel", style="Sec.TButton", command=self._open_fmodel).pack(side="right")
+
+        path_bar = ttk.Frame(self, padding=(14, 0, 14, 8))
+        path_bar.pack(fill="x")
+        ttk.Label(path_bar, text="UEVR Folder:", style="TLabel").pack(side="left", padx=(0, 6))
+        self.uevr_lbl = tk.Label(
+            path_bar,
+            textvariable=self.uevr_dir_var,
+            bg="#0d1117",
+            fg="#7ee787" if self.uevr_dir else "#e3b341",
+            anchor="w",
+            padx=8,
+            pady=3,
+            font=("Consolas", 8),
+        )
+        self.uevr_lbl.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ttk.Button(path_bar, text="Browse UEVR...", style="Sec.TButton", command=self._browse_uevr_dir).pack(side="right")
 
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=14, pady=(0, 10))
@@ -401,18 +515,48 @@ class CaretakerManager(tk.Tk):
     def _set_status(self, msg: str):
         self.status_bar.set(msg)
 
+    def _browse_uevr_dir(self):
+        chosen = filedialog.askdirectory(
+            title="Select UEVR Folder (containing UEVRBackend.dll)",
+            initialdir=self.uevr_dir if self.uevr_dir else os.path.expanduser("~"),
+        )
+        if not chosen:
+            return
+        if not is_valid_uevr_dir(chosen):
+            messagebox.showwarning(
+                "Invalid UEVR Folder",
+                f"The selected folder does not contain UEVRBackend.dll:\n{chosen}\n\n"
+                "Please select your extracted UE 5.8-compatible UEVR folder."
+            )
+            return
+        clean = os.path.normpath(chosen)
+        try:
+            save_uevr_dir(clean)
+        except OSError as exc:
+            messagebox.showerror("Save Failed", f"Could not save UEVR folder preference:\n{exc}")
+            return
+        self.uevr_dir = clean
+        self.uevr_dir_var.set(clean)
+        self.uevr_lbl.configure(fg="#7ee787")
+        self._set_status(f"Saved UEVR folder: {clean}")
+        self._refresh_hmd_check()
+
     def _action(self, name: str, extra_args=None):
+        args = list(extra_args or [])
+        if self.uevr_dir and name in ("install", "enable", "inject", "launch-vr", "check-vr", "status", "apply-profile"):
+            if "-UevrDir" not in args:
+                args.extend(["-UevrDir", self.uevr_dir])
         self._set_status(f"Running {name}...")
         def done(ok: bool, out: str):
             self.after(0, lambda: self._after_action(name, ok, out))
-        run_ps_async(name, extra_args, done)
+        run_ps_async(name, args, done)
 
     def _after_action(self, name: str, ok: bool, out: str):
         last = out.splitlines()[-1] if out else name
         self._set_status(f"{name}: {last}")
         if not ok:
             messagebox.showerror(f"CaretakerVR ({name})", out)
-        elif name in ("status", "package", "disable", "enable", "apply-profile", "inject"):
+        elif name in ("status", "install", "package", "disable", "enable", "apply-profile", "inject"):
             self._append_local_log(out)
 
     def _append_local_log(self, text: str):
@@ -436,7 +580,7 @@ class CaretakerManager(tk.Tk):
                     self.hmd_badge_lbl.configure(bg="#4a3810", fg="#e3b341")
                 self._set_status(f"HMD preflight: {'READY' if ready else 'NOT DETECTED'} ({label})")
             self.after(0, apply)
-        check_hmd_async(done)
+        check_hmd_async(self.uevr_dir, done)
 
     def _on_virtual_toggle(self):
         on = self.virtual_hmd_var.get()
@@ -487,12 +631,17 @@ class CaretakerManager(tk.Tk):
 
                 effective_hmd = self._hmd_ready or self.virtual_hmd_var.get()
                 if not self._telemetry_online:
-                    if not effective_hmd:
+                    if not self.uevr_dir:
+                        self.badge_var.set("SET UEVR FOLDER")
+                        self.badge_lbl.configure(bg="#4a3810", fg="#e3b341")
+                    elif not effective_hmd:
                         self.badge_var.set("FLATSCREEN CLEAN (NO HMD)")
                         self.badge_lbl.configure(bg="#1f3a5f", fg="#79c0ff")
                     elif not self._inject_in_flight and (now - self._game_seen_at) >= 6.0:
                         self._inject_in_flight = True
-                        extra = ["-ForceInject"] if self.virtual_hmd_var.get() and not self._hmd_ready else []
+                        extra = ["-UevrDir", self.uevr_dir]
+                        if self.virtual_hmd_var.get() and not self._hmd_ready:
+                            extra.append("-ForceInject")
                         self._set_status("Auto-Runtime: headset/Virtual HMD detected -> injecting headless (no UEVR GUI)...")
                         def done(ok: bool, out: str):
                             def finish():
@@ -509,6 +658,16 @@ class CaretakerManager(tk.Tk):
         self.after(1500, self._watchdog_tick)
 
     def _launch_vr_guarded(self):
+        if not self.uevr_dir:
+            pick = messagebox.askyesno(
+                "UEVR Folder Not Set",
+                "CaretakerVR needs your UE 5.8 UEVR folder (containing UEVRBackend.dll).\n\n"
+                "Browse for it now?"
+            )
+            if pick:
+                self._browse_uevr_dir()
+            if not self.uevr_dir:
+                return
         if not self._hmd_ready and not self.virtual_hmd_var.get():
             go_flat = messagebox.askyesno(
                 "No VR Headset Detected",
